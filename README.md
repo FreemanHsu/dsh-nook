@@ -4,6 +4,14 @@
 
 One kawaii 3D diorama from the same dataset sits in the conversation panel's bottom-right, in the empty band right of the transcript. It takes no layout space and no pointer events; its rim melts into the panel's own fill (`--dsw-alias-bg-base`) through a radial gradient, so in the light theme the scene surfaces out of the same white with no visible window border. Every scene is a self-contained three.js page running in an iframe.
 
+## 安装 / Install
+
+```bash
+dsh plugin --profile web add dsh-nook
+```
+
+或在 **插件 → 添加插件** 里输入 `dsh-nook`。npm：[dsh-nook](https://www.npmjs.com/package/dsh-nook)。
+
 ## 用法 / Usage
 
 场景按钮在输入框工具行里、模型选择器左边。悬停显示当前场景名，点开是：
