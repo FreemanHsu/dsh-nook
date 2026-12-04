@@ -1,0 +1,1369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#20283f">
+<title>蜗壳钟楼 · 星坡夜曲</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#20283f; }
+  body { font:14px system-ui,sans-serif; }
+  canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab; }
+  canvas:active { cursor:grabbing; }
+  nav {
+    position:fixed; top:max(16px,env(safe-area-inset-top)); right:16px;
+    display:flex; gap:8px;
+  }
+  button {
+    font:inherit; color:#fff2d8; background:#232941bf;
+    border:1px solid #f9d8ab45; border-radius:999px;
+    min-height:40px; padding:0 14px; cursor:pointer;
+  }
+  button:hover { background:#41415b; }
+  button:focus-visible { outline:2px solid #ffd39b; outline-offset:3px; }
+  h1 {
+    position:fixed; margin:0; left:19px;
+    bottom:max(16px,env(safe-area-inset-bottom)); pointer-events:none;
+    color:#f6e1c6; font-size:13px; font-weight:500; letter-spacing:.16em;
+    text-shadow:0 1px 8px #192039;
+  }
+  #notice {
+    position:fixed; inset:auto 16px 64px; margin:auto; max-width:28rem;
+    color:#fff2d8; text-align:center;
+  }
+</style>
+</head>
+<body>
+<h1>蜗壳钟楼 · 星坡夜曲</h1>
+<nav aria-label="赏景控制">
+  <button id="sound" type="button" aria-pressed="false">开启铃音</button>
+  <button id="still" type="button" aria-pressed="false">暂停</button>
+  <button id="home" type="button" title="复位视角" aria-label="复位视角">↺</button>
+</nav>
+<p id="notice" role="status" hidden></p>
+
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+const notice = document.querySelector('#notice');
+
+try {
+  const THREE = await import(
+    './three.module.min.js'
+  );
+  start(THREE);
+} catch (error) {
+  notice.hidden = false;
+  notice.textContent = '未能打开沙盘。请确认浏览器支持 WebGL，并可访问 cdnjs。';
+  console.error(error);
+}
+
+function start(T) {
+  const TAU = Math.PI * 2;
+  const PI = Math.PI;
+  const V = (x=0,y=0,z=0) => new T.Vector3(x,y,z);
+  const clamp = T.MathUtils.clamp;
+  const mix = T.MathUtils.lerp;
+  const smooth = (a,b,x) => {
+    const t = clamp((x-a)/(b-a),0,1);
+    return t*t*(3-2*t);
+  };
+
+  let seed = 712524;
+  function rand() {
+    seed = (Math.imul(seed,1664525)+1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  const range = (a,b) => mix(a,b,rand());
+
+  const renderer = new T.WebGLRenderer({ antialias:true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8));
+  renderer.outputColorSpace = T.SRGBColorSpace;
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.13;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.domElement.setAttribute(
+    'aria-label',
+    '星夜微缩沙盘：蜗壳钟楼通过一根沿坡下行的连杆驱动乐坊铜铃'
+  );
+  document.body.prepend(renderer.domElement);
+
+  const scene = new T.Scene();
+  scene.background = new T.Color('#29324e');
+  scene.fog = new T.FogExp2('#37415e',.023);
+  scene.environmentIntensity = .72;
+  const world = new T.Group();
+  scene.add(world);
+
+  // 反射棚只用于 PMREM，不会作为背景或发光方块出现在成片里。
+  const studio = new T.Scene();
+  studio.background = new T.Color('#555e79');
+  function softbox(x,y,z,w,h,color,power) {
+    const g = new T.PlaneGeometry(w,h);
+    const m = new T.MeshBasicMaterial({
+      color:new T.Color(color).multiplyScalar(power), side:T.DoubleSide
+    });
+    const panel = new T.Mesh(g,m);
+    panel.position.set(x,y,z);
+    panel.lookAt(0,0,0);
+    studio.add(panel);
+  }
+  softbox(-5,9,6,11,8,'#ffe2ca',2.6);
+  softbox(8,3,-5,8,7,'#a3bafc',1.8);
+  softbox(1,1,9,9,3,'#fff3e6',1.1);
+  const pmrem = new T.PMREMGenerator(renderer);
+  const reflection = pmrem.fromScene(studio,.05,.1,35);
+  scene.environment = reflection.texture;
+  pmrem.dispose();
+  studio.traverse(o => {
+    if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); }
+  });
+
+  scene.add(new T.HemisphereLight('#e3eaff','#927488',1.52));
+  function directional(color,intensity,pos,shadows=false) {
+    const l = new T.DirectionalLight(color,intensity);
+    l.position.copy(pos);
+    l.target.position.set(0,1,0);
+    scene.add(l,l.target);
+    if (shadows) {
+      l.castShadow = true;
+      l.shadow.mapSize.set(2048,2048);
+      Object.assign(l.shadow.camera,{
+        near:.5,far:36,left:-10,right:10,top:8.5,bottom:-8.5
+      });
+      l.shadow.camera.updateProjectionMatrix();
+      l.shadow.bias = -.00023;
+      l.shadow.normalBias = .027;
+    }
+    return l;
+  }
+  directional('#ffe0bf',2.45,V(-6,12,8),true);
+  directional('#a4bcff',1.55,V(5,8,-7));
+  directional('#e4a88c',.37,V(0,-5,5));
+
+  // 四种表面纹理 + 一张可重复使用的柔影贴片。
+  function canvasTexture(size,draw,color=true) {
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    draw(c.getContext('2d'),size);
+    const tex = new T.CanvasTexture(c);
+    if (color) tex.colorSpace = T.SRGBColorSpace;
+    tex.anisotropy = Math.min(4,renderer.capabilities.getMaxAnisotropy());
+    return tex;
+  }
+
+  const clayMap = canvasTexture(256,(c,n) => {
+    c.fillStyle = '#e2dce0';
+    c.fillRect(0,0,n,n);
+    for (let i=0;i<440;i++) {
+      const x=range(0,n), y=range(0,n), r=range(2,28);
+      const g=c.createRadialGradient(x,y,0,x,y,r);
+      g.addColorStop(0,i%3?'#8b81901b':'#fff8e851');
+      g.addColorStop(1,'#c7b7c700');
+      c.fillStyle=g;
+      c.fillRect(x-r,y-r,r*2,r*2);
+    }
+    for (let i=0;i<3900;i++) {
+      c.fillStyle=i%3?'#5a4a6820':'#ffffff57';
+      c.fillRect(range(0,n),range(0,n),range(.3,1.7),range(.3,1.6));
+    }
+  });
+
+  const timberMap = canvasTexture(256,(c,n) => {
+    c.fillStyle='#e0c7b6';
+    c.fillRect(0,0,n,n);
+    for (let i=0;i<200;i++) {
+      const y=range(-5,n+5), bend=range(-14,14);
+      c.beginPath();
+      c.moveTo(-10,y);
+      c.bezierCurveTo(67,y+bend,150,y-bend*.6,n+10,y+range(-3,3));
+      c.strokeStyle=i%5?'#54323119':'#fff0d448';
+      c.lineWidth=range(.4,2.3);
+      c.stroke();
+    }
+    for (let i=0;i<3;i++) {
+      const x=range(20,236), y=range(20,236);
+      for (let j=1;j<5;j++) {
+        c.beginPath();
+        c.ellipse(x,y,j*6,j*1.45,-.09,0,TAU);
+        c.strokeStyle='#683d392c';
+        c.stroke();
+      }
+    }
+  });
+
+  const fabricMap = canvasTexture(128,(c,n) => {
+    c.fillStyle='#dbccd0'; c.fillRect(0,0,n,n);
+    for (let i=0;i<n;i+=3) {
+      c.fillStyle=i%2?'#fff6ed45':'#60465c21';
+      c.fillRect(i,0,1,n); c.fillRect(0,i,n,1);
+    }
+    for (let i=0;i<380;i++) {
+      c.fillStyle='#fff3dc26'; c.fillRect(rand()*n,rand()*n,2,1);
+    }
+  });
+
+  const paperMap = canvasTexture(256,(c,n) => {
+    c.fillStyle='#fff0d6'; c.fillRect(0,0,n,n);
+    c.fillStyle='#b8757650'; c.fillRect(126,7,3,242);
+    for (let page=0;page<2;page++) {
+      for (let staff=0;staff<3;staff++) {
+        const x=14+page*128, y=54+staff*56;
+        c.strokeStyle='#72607e82'; c.lineWidth=1.2;
+        for (let l=0;l<5;l++) {
+          c.beginPath(); c.moveTo(x,y+4*l); c.lineTo(x+98,y+4*l); c.stroke();
+        }
+        for (let note=0;note<6;note++) {
+          const nx=x+9+note*14, ny=y+2*(note*3+staff+page)%17;
+          c.fillStyle='#5e4b69'; c.beginPath();
+          c.ellipse(nx,ny,3.8,2.7,-.3,0,TAU); c.fill();
+          c.fillRect(nx+2,ny-12,1.4,12);
+        }
+      }
+    }
+  });
+
+  const aoMap = canvasTexture(128,(c,n) => {
+    const g=c.createRadialGradient(n/2,n/2,0,n/2,n/2,n/2);
+    g.addColorStop(0,'#21192ddb');
+    g.addColorStop(.42,'#2720398c');
+    g.addColorStop(.75,'#26203e30');
+    g.addColorStop(1,'#26203e00');
+    c.fillStyle=g; c.fillRect(0,0,n,n);
+  });
+
+  const matte = (color,roughness=.78,map=null) =>
+    new T.MeshStandardMaterial({color,roughness,map});
+  const lacquer = (color,roughness=.37) =>
+    new T.MeshPhysicalMaterial({
+      color,roughness,metalness:.025,clearcoat:.49,clearcoatRoughness:.15
+    });
+  const metal = (color,roughness=.31,metalness=.78) =>
+    new T.MeshStandardMaterial({color,roughness,metalness});
+  const lit = (color,power=.8) => new T.MeshStandardMaterial({
+    color,emissive:color,emissiveIntensity:power,roughness:.48
+  });
+
+  const M = {
+    base:matte('#37354f',.88,clayMap),
+    bevel:matte('#776078',.85,clayMap),
+    brass:metal('#c78f52'),
+    lightBrass:metal('#f5c789',.27,.72),
+    darkBrass:metal('#80564f',.44,.66),
+    steel:metal('#716f8b',.48,.57),
+    shale:matte('#545773',.92,clayMap),
+    upper:matte('#696e89',.93,clayMap),
+    low:matte('#656781',.94,clayMap),
+    stones:['#b3a6b0','#9d98b3','#c3adaf','#898ba8','#a8a0b9']
+      .map(c=>matte(c,.91,clayMap)),
+    wood:matte('#795448',.71,timberMap),
+    honey:matte('#b27e61',.69,timberMap),
+    endwood:matte('#543b43',.79,timberMap),
+    inset:matte('#3e3449',.9,clayMap),
+    shell:lacquer('#9b839e'),
+    shellEdge:lacquer('#c49aab'),
+    shellRidge:lacquer('#e0adb2'),
+    shellLine:lacquer('#795b79'),
+    rim:lacquer('#e0b79f'),
+    ivory:lacquer('#f3dfbd'),
+    roof:['#68658b','#777198','#82769a','#716689']
+      .map(c=>lacquer(c,.41)),
+    teal:lacquer('#71929a'),
+    fern:['#789493','#607e87','#90a8a0','#a096b3']
+      .map(c=>matte(c,.83)),
+    petal:lacquer('#d8a9b7'),
+    lamp:lit('#ffc88c',1.65),
+    lampLow:lit('#ed9c6d',.55),
+    dark:lacquer('#362938',.45),
+    cream:lacquer('#f3debe'),
+    hamster:lacquer('#c58f6d'),
+    rabbit:lacquer('#ddd1da'),
+    blush:lacquer('#dca09c'),
+    cat:lacquer('#9c93ad'),
+    catPatch:lacquer('#726985'),
+    cushion:matte('#a47c95',.91,fabricMap),
+    scarf:matte('#7e9fa5',.88,fabricMap),
+    score:matte('#ffffff',.81,paperMap)
+  };
+
+  const orbGeo = new T.SphereGeometry(1,24,16);
+  const aoGeo = new T.PlaneGeometry(1,1);
+  const bevelCache = new Map();
+  const aoMaterials = new Map();
+
+  function group(parent,x=0,y=0,z=0) {
+    const o=new T.Group();
+    o.position.set(x,y,z); parent.add(o); return o;
+  }
+  function mesh(parent,geo,mat,x=0,y=0,z=0,shadow=true) {
+    const o=new T.Mesh(geo,mat);
+    o.position.set(x,y,z);
+    o.castShadow=shadow; o.receiveShadow=shadow;
+    parent.add(o);
+    return o;
+  }
+  function oval(parent,x,y,z,rx,ry,rz,mat,shadow=true) {
+    const o=mesh(parent,orbGeo,mat,x,y,z,shadow);
+    o.scale.set(rx,ry,rz); return o;
+  }
+  function shadow(parent,x,y,z,w,d,opacity=.45) {
+    if (!aoMaterials.has(opacity)) {
+      aoMaterials.set(opacity,new T.MeshBasicMaterial({
+        map:aoMap,transparent:true,opacity,depthWrite:false,
+        polygonOffset:true,polygonOffsetFactor:-2,toneMapped:false
+      }));
+    }
+    const o=mesh(parent,aoGeo,aoMaterials.get(opacity),x,y+.003,z,false);
+    o.rotation.x=-PI/2; o.scale.set(w,d,1); o.renderOrder=2;
+    return o;
+  }
+
+  function roundedShape(w,h,r) {
+    const x=-w/2,y=-h/2;
+    r=clamp(r,0,Math.min(w,h)/2);
+    const s=new T.Shape();
+    s.moveTo(x+r,y);
+    s.lineTo(x+w-r,y); s.quadraticCurveTo(x+w,y,x+w,y+r);
+    s.lineTo(x+w,y+h-r); s.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+    s.lineTo(x+r,y+h); s.quadraticCurveTo(x,y+h,x,y+h-r);
+    s.lineTo(x,y+r); s.quadraticCurveTo(x,y,x+r,y);
+    return s;
+  }
+  function brickGeo(w,h,d,r) {
+    const k=[w,h,d,r].join(':');
+    if (!bevelCache.has(k)) {
+      const b=Math.min(r*.53,w*.19,h*.19,d*.23);
+      const s=roundedShape(w-2*b,h-2*b,Math.max(.005,r-b));
+      const g=new T.ExtrudeGeometry(s,{
+        depth:d-2*b,bevelEnabled:true,bevelSegments:3,
+        bevelThickness:b,bevelSize:b,curveSegments:7,steps:1
+      });
+      g.center();
+      bevelCache.set(k,g);
+    }
+    return bevelCache.get(k);
+  }
+  function brick(parent,x,y,z,w,h,d,r,mat,shadow=true) {
+    return mesh(parent,brickGeo(w,h,d,r),mat,x,y,z,shadow);
+  }
+  // 矩形平面沿 X/Z，Y 是厚度；给台阶、基座、坐垫使用。
+  function slab(parent,x,y,z,w,d,h,r,mat) {
+    const o=brick(parent,x,y,z,w,d,h,r,mat);
+    o.rotation.x=-PI/2;
+    return o;
+  }
+  function tube(parent,points,r,mat,steps=32,shadow=true) {
+    const path=new T.CatmullRomCurve3(points.map(p=>Array.isArray(p)?V(...p):p));
+    return mesh(parent,new T.TubeGeometry(path,steps,r,8,false),mat,0,0,0,shadow);
+  }
+  function bar(parent,a,b,width,depth,mat,r=.04) {
+    const p=Array.isArray(a)?V(...a):a;
+    const q=Array.isArray(b)?V(...b):b;
+    const dir=q.clone().sub(p);
+    const mid=q.clone().add(p).multiplyScalar(.5);
+    const o=brick(parent,mid.x,mid.y,mid.z,width,dir.length(),depth,r,mat);
+    o.quaternion.setFromUnitVectors(V(0,1,0),dir.normalize());
+    return o;
+  }
+  function lathe(parent,profile,mat,x=0,y=0,z=0,segments=48) {
+    const geo=new T.LatheGeometry(profile.map(p=>new T.Vector2(...p)),segments);
+    geo.computeBoundingBox();
+    const center=geo.boundingBox.getCenter(V());
+    geo.center();
+    return mesh(parent,geo,mat,x+center.x,y+center.y,z+center.z);
+  }
+  function ring(parent,x,y,z,r,t,mat,rotation=0) {
+    const o=mesh(parent,new T.TorusGeometry(r,t,10,56),mat,x,y,z);
+    o.rotation.x=rotation;
+    return o;
+  }
+  function disk(parent,x,y,z,r,d,mat) {
+    const o=lathe(parent,[
+      [0,-d/2],[r*.86,-d/2],[r*.97,-d*.40],[r,-d*.20],
+      [r,d*.20],[r*.96,d*.42],[r*.85,d/2],[0,d/2]
+    ],mat,x,y,z,48);
+    o.rotation.x=PI/2;
+    return o;
+  }
+  function rivet(parent,x,y,z,size=.047,mat=M.lightBrass) {
+    return oval(parent,x,y,z,size,size,size*.48,mat);
+  }
+
+  // 底盘与两级地形。主要接触面统一用各自的台面标高定位。
+  const ground=mesh(scene,new T.PlaneGeometry(200,200),
+    matte('#434966',.96),0,-.65,0,false);
+  ground.rotation.x=-PI/2;
+  ground.receiveShadow=true;
+  shadow(scene,0,-.65,.14,20,11,.61);
+  slab(world,0,-.39,0,15.1,7.9,.49,.99,M.base);
+  slab(world,0,-.135,0,14.87,7.67,.09,.93,M.bevel);
+  slab(world,0,-.066,0,14.69,7.51,.115,.89,M.shale);
+  const highY=1.62, lowY=.43, midY=1.02;
+  const hill=group(world,-4.28,0,-.35);
+  slab(hill,0,.355,0,5.32,5.65,.73,.83,M.shale);
+  slab(hill,-.025,.925,-.025,5.22,5.53,.53,.76,M.base);
+  slab(hill,0,1.277,.02,5.27,5.55,.38,.74,M.shale);
+  slab(hill,.025,1.505,.027,5.27,5.57,.23,.72,M.upper);
+  const lowland=group(world,3.80,0,.03);
+  slab(lowland,0,.163,0,6.91,6.78,.34,.86,M.shale);
+  slab(lowland,0,.353,0,6.83,6.69,.154,.83,M.low);
+
+  for (const [x,z,s] of [
+    [-6.70,1.55,.68],[-6.09,2.30,.64],[-5.03,2.46,.73],
+    [-3.95,2.44,.65],[-2.87,2.39,.75],[-2.03,1.83,.62],
+    [-6.85,-1.52,.56],[-2.00,-2.30,.56]
+  ]) {
+    const o=oval(world,x,range(.59,.83),z,s,.42,s*.50,M.stones[3]);
+    o.rotation.z=range(-.23,.23);
+  }
+  for (const [x,z,s] of [
+    [1.14,2.62,.32],[2.08,3.20,.33],[3.48,3.35,.31],
+    [5.84,3.22,.38],[6.80,2.53,.31],[7.02,-.85,.32]
+  ]) oval(world,x,.25,z,s,.19,s*.61,M.stones[3]);
+
+  // 铺石巷：双列手压石，接缝不完全对齐。
+  const laneZ=1.47;
+  for (let i=0;i<12;i++) {
+    for (let side=0;side<2;side++) {
+      const x=-6.39+i*.405+(side?.041:-.027);
+      const z=laneZ+(side?.168:-.168)+range(-.025,.025);
+      const o=slab(world,x,highY+.022,z,.376,.31,.063,.085,
+        M.stones[(i+side*2)%M.stones.length]);
+      o.rotation.z=range(-.075,.075);
+    }
+  }
+
+  function stairs(x0,y0,count,run,rise,z) {
+    for (let i=0;i<count;i++) {
+      const top=y0-i*rise;
+      const h=top+.016;
+      const x=x0+(i+.5)*run;
+      slab(world,x,(top-.016)/2,z,run+.046,.93,h,.10,M.shale);
+      slab(world,x,top-.029,z,run+.039,1.02,.11,.075,M.stones[i%3]);
+      if (i===1) {
+        slab(world,x+.035,top+.018,z+.22,.18,.39,.029,.047,M.stones[3]);
+      }
+    }
+  }
+  stairs(-1.68,1.46,3,.337,.147,laneZ);
+  stairs(.53,.875,3,.34,.148,laneZ);
+
+  const bridge=group(world,-.068,midY,laneZ);
+  for (const z of [-.345,.345]) {
+    bar(bridge,[-.71,-.12,z],[.67,-.12,z],.12,.11,M.endwood);
+    for (const x of [-.42,.41]) {
+      slab(bridge,x,-.79,z,.30,.25,.31,.06,M.shale);
+      bar(bridge,[x,-.79,z],[x,-.07,z],.13,.14,M.wood);
+    }
+    bar(bridge,[-.48,-.66,z],[.45,-.20,z],.082,.075,M.honey);
+  }
+  for (let i=0;i<8;i++) {
+    const o=slab(bridge,-.566+i*.166,-.043,range(-.015,.015),
+      .153,.96,.10,.042,i%3?M.honey:M.wood);
+    o.rotation.z=range(-.025,.025);
+  }
+  for (const z of [-.45,.45]) {
+    for (const x of [-.55,.53]) {
+      const post=brick(bridge,x,.16,z,.103,.40,.103,.031,M.wood);
+      post.rotation.z=range(-.045,.045);
+      oval(bridge,x,.366,z,.056,.046,.056,M.honey);
+    }
+    tube(bridge,[[-.55,.33,z],[-.22,.30,z],[.23,.31,z],[.53,.34,z]],
+      .031,M.honey,20);
+  }
+  for (let i=0;i<8;i++) {
+    const x=1.52+i*.265;
+    const z=1.47+.19*Math.sin(i*.39);
+    slab(world,x,lowY+.022,z,.24,.52,.063,.07,M.stones[i%4]);
+  }
+
+  // 蜗壳钟楼。机械孔是真正贯穿前壳的孔，内部有独立的暗色后座。
+  const GX=-4.52, GY=3.27, GZ=.49;
+  const shell=group(world,GX,GY,GZ);
+  shadow(world,GX,highY,-.48,3.65,2.50,.57);
+  slab(world,GX,highY+.12,-.52,3.35,2.14,.27,.43,M.stones[3]);
+  slab(world,GX,highY+.262,-.53,3.13,2.01,.13,.42,M.shellLine);
+  oval(shell,.03,.36,-.89,1.57,1.91,.79,M.shell);
+  oval(shell,1.09,-.88,-.60,.78,.60,.77,M.shellEdge);
+
+  const shellShape=new T.Shape();
+  shellShape.moveTo(-1.29,-1.44);
+  shellShape.bezierCurveTo(-1.75,-1.14,-1.82,-.23,-1.66,.51);
+  shellShape.bezierCurveTo(-1.61,1.35,-1.09,2.03,-.31,2.22);
+  shellShape.bezierCurveTo(.57,2.43,1.39,1.99,1.61,1.22);
+  shellShape.bezierCurveTo(1.84,.63,1.61,.23,1.70,-.16);
+  shellShape.bezierCurveTo(1.80,-.57,2.00,-.79,1.81,-1.11);
+  shellShape.bezierCurveTo(1.55,-1.50,.95,-1.49,.46,-1.48);
+  shellShape.bezierCurveTo(-.12,-1.48,-.95,-1.56,-1.29,-1.44);
+
+  const hole=new T.Path();
+  hole.absarc(0,0,1.105,0,TAU,true);
+  shellShape.holes.push(hole);
+  const shellGeo=new T.ExtrudeGeometry(shellShape,{
+    depth:.33,bevelEnabled:true,bevelSegments:5,steps:1,
+    bevelSize:.076,bevelThickness:.078,curveSegments:44
+  });
+  shellGeo.computeBoundingBox();
+  const shellCenter=shellGeo.boundingBox.getCenter(V());
+  shellGeo.center();
+  mesh(shell,shellGeo,M.shell,shellCenter.x,shellCenter.y,shellCenter.z-.39);
+
+  disk(shell,0,0,-.42,1.125,.12,M.inset);
+  ring(shell,0,0,-.021,1.081,.049,M.rim);
+  ring(shell,0,0,-.045,1.151,.019,M.shellLine);
+
+  // 壳纹：粗细两线不等距盘旋，边缘再加几道浅浅的生长肋。
+  function spiral(radiusOffset,z,lift=0) {
+    const pts=[];
+    for(let i=0;i<=86;i++) {
+      const u=i/86, a=.38+u*TAU*1.63;
+      const r=.055+.696*Math.pow(u,1.13)+radiusOffset;
+      pts.push([
+        -.54+r*Math.cos(a)*1.23,
+        1.42+lift+.78*r*Math.sin(a),
+        z+.024*Math.sin(u*PI)
+      ]);
+    }
+    return pts;
+  }
+  tube(shell,spiral(0,.047),.045,M.shellRidge,125);
+  tube(shell,spiral(.042,.034,-.028),.015,M.shellLine,125);
+  for (const points of [
+    [[-1.44,1.05,.01],[-1.54,.78,.043],[-1.58,.47,.055],[-1.62,.17,.044]],
+    [[-1.53,-.20,.028],[-1.51,-.54,.051],[-1.36,-.92,.041],[-1.27,-1.17,.015]],
+    [[1.45,1.10,.025],[1.55,.79,.054],[1.53,.51,.055],[1.47,.32,.034]],
+    [[1.48,-.30,.034],[1.59,-.63,.055],[1.64,-.88,.057],[1.51,-1.10,.021]],
+    [[1.64,-.37,.023],[1.75,-.67,.044],[1.76,-.89,.043],[1.67,-1.02,.020]]
+  ]) tube(shell,points,.026,M.shellEdge,28);
+  for (const a of [25,72,112,163,222,305,342]) {
+    const t=a*PI/180;
+    rivet(shell,1.175*Math.cos(t),1.175*Math.sin(t),.037,.037);
+  }
+
+  const clock=group(shell,.94,1.31,.081);
+  disk(clock,0,0,0,.365,.11,M.darkBrass);
+  disk(clock,0,0,.061,.317,.059,M.ivory);
+  ring(clock,0,0,.092,.327,.020,M.lightBrass);
+  for(let i=0;i<12;i++) {
+    const a=i*TAU/12;
+    const t=brick(clock,Math.sin(a)*.254,Math.cos(a)*.254,.106,
+       i%3?.020:.031,i%3?.045:.063,.013,.007,M.wood);
+    t.rotation.z=-a;
+  }
+  const dialSlow=group(clock,0,0,.128);
+  const dialFast=group(clock,0,0,.151);
+  brick(dialSlow,0,.064,0,.038,.164,.023,.01,M.teal);
+  brick(dialFast,0,.087,0,.024,.229,.022,.01,M.darkBrass);
+  rivet(clock,0,0,.174,.044);
+
+  // 主齿轮和发条筒小齿轮在同一平面啮合。
+  function wheelGeometry(teeth,pitch) {
+    const root=pitch-.056, crown=pitch+.047;
+    const shape=new T.Shape();
+    for(let i=0;i<teeth;i++) {
+      for (const [u,r] of [[-.5,root],[-.32,root],[-.19,crown],[.19,crown],[.32,root]]) {
+        const a=(i+u)*TAU/teeth;
+        if(i===0 && u===-.5) shape.moveTo(r*Math.cos(a),r*Math.sin(a));
+        else shape.lineTo(r*Math.cos(a),r*Math.sin(a));
+      }
+    }
+    shape.closePath();
+    const inner=new T.Path();
+    inner.absarc(0,0,pitch*(teeth>12?.78:.53),0,TAU,true);
+    shape.holes.push(inner);
+    const geo=new T.ExtrudeGeometry(shape,{
+      depth:.069,bevelEnabled:true,bevelSegments:2,
+      bevelSize:.012,bevelThickness:.012,steps:1,curveSegments:40
+    });
+    geo.center();
+    return geo;
+  }
+
+  const bigTeeth=32, smallTeeth=8, pitch=.993;
+  const pinPitch=pitch*smallTeeth/bigTeeth;
+  const pinAngle=-2.484;
+  const pinDist=pitch+pinPitch;
+  const PX=GX+pinDist*Math.cos(pinAngle);
+  const PY=GY+pinDist*Math.sin(pinAngle);
+  const big=group(world,GX,GY,.58);
+  const pinion=group(world,PX,PY,.58);
+  mesh(big,wheelGeometry(bigTeeth,pitch),M.brass);
+  mesh(pinion,wheelGeometry(smallTeeth,pinPitch),M.lightBrass);
+  ring(big,0,0,.053,.824,.023,M.lightBrass);
+  disk(big,0,0,0,.218,.15,M.darkBrass);
+  disk(big,0,0,.09,.144,.095,M.lightBrass);
+  for(let i=0;i<6;i++) {
+    const a=(i+.13)*TAU/6;
+    const p=(r,t)=>[r*Math.cos(t),r*Math.sin(t),.015];
+    tube(big,[p(.154,a-.18),p(.36,a-.16),p(.59,a-.07),p(.84,a)],
+      .054,M.brass,22);
+    rivet(big,.88*Math.cos(a),.88*Math.sin(a),.061,.028,M.darkBrass);
+  }
+  disk(pinion,0,0,0,.14,.10,M.darkBrass);
+  for(let i=0;i<4;i++) {
+    const a=i*PI/2;
+    bar(pinion,[0,0,0],[.194*Math.cos(a),.194*Math.sin(a),0],
+      .055,.045,M.brass,.018);
+  }
+
+  const barrel=group(world,PX,PY,.735);
+  ring(barrel,0,0,0,.235,.028,M.darkBrass);
+  disk(barrel,0,0,-.025,.209,.027,M.inset);
+  const springMat=M.lightBrass.clone();
+  const springTurns=121;
+  const springPositions=new Float32Array(springTurns*3);
+  const springGeo=new T.BufferGeometry();
+  springGeo.setAttribute('position',new T.BufferAttribute(springPositions,3));
+  const springLine=new T.Line(springGeo,new T.LineBasicMaterial({color:'#ffda9c'}));
+  springLine.position.z=.013;
+  springLine.frustumCulled=false;
+  barrel.add(springLine);
+  const arbor=group(barrel,0,0,.059);
+  disk(arbor,0,0,0,.083,.073,springMat);
+  const windRadius=.175;
+  bar(arbor,[0,0,.036],[windRadius,0,.036],.072,.06,M.wood,.024);
+  disk(arbor,windRadius,0,.068,.065,.105,M.lightBrass);
+  oval(arbor,windRadius,0,.14,.061,.052,.051,M.wood);
+
+  // 苏格兰轭：圆周运动的销在竖槽内滑，只有水平分量送入长连杆。
+  const stroke=.81;
+  const rodZ=.86;
+  const drivePin=group(big,-stroke,0,0);
+  bar(drivePin,[0,0,0],[0,0,.355],.118,.115,M.steel,.032);
+  disk(drivePin,0,0,.350,.086,.062,M.lightBrass);
+  const yoke=group(world,GX,GY,rodZ);
+  for(const x of [-.086,.086]) {
+    brick(yoke,x,0,0,.055,1.84,.072,.023,M.darkBrass);
+    brick(yoke,x,0,.042,.024,1.75,.023,.009,M.lightBrass);
+  }
+  for(const y of [-.909,.909]) {
+    brick(yoke,0,y,0,.229,.078,.089,.028,M.brass);
+  }
+
+  const WX=4.10, railY=2.88;
+  const linkage=group(world);
+  const rodPath=[
+    [GX+.086,GY,rodZ],[-3.06,GY,rodZ],[-2.68,GY,rodZ],
+    [-2.36,3.23,rodZ],[-1.85,3.08,rodZ],[-1.28,railY+.042,rodZ],
+    [-.98,railY,rodZ],[-.60,railY,rodZ],[1.00,railY,rodZ],
+    [2.24,railY,rodZ],[3.28,railY,rodZ],[WX,railY,rodZ]
+  ];
+  tube(linkage,rodPath,.041,M.brass,92);
+  for (const [x,y] of [[-2.93,GY],[-.82,railY],[1.29,railY],[3.12,railY]]) {
+    brick(linkage,x,y,rodZ,.21,.115,.118,.036,M.darkBrass);
+    rivet(linkage,x,y,rodZ+.073,.037);
+  }
+  function guide(x,y,foot,zAnchor) {
+    const o=group(world,x,y,rodZ);
+    const band=ring(o,0,0,0,.094,.024,M.lightBrass);
+    band.rotation.y=PI/2;
+    bar(o,[0,-.104,-.015],[0,foot-y,zAnchor-rodZ],.091,.081,M.steel);
+    rivet(o,0,-.121,.047,.032);
+  }
+  guide(-3.60,GY,highY+.24,.09);
+  guide(.93,railY,midY-.34,1.04);
+  guide(2.37,railY,2.14,-.09);
+
+  // 乐坊：通透正面、短后墙，以及给铜铃琴留空的檐前支架。
+  const shop=group(world,WX,lowY,-1.01);
+  shadow(world,WX,lowY,-.92,4.76,2.94,.56);
+  slab(shop,0,.075,0,4.52,2.21,.18,.28,M.endwood);
+  for(let i=0;i<17;i++) {
+    const x=-2.06+i*.258;
+    slab(shop,x,.173,0,.247,2.02,.054,.044,i%4===0?M.wood:M.honey);
+  }
+  slab(shop,0,.09,1.12,3.72,.44,.18,.16,M.wood);
+  slab(shop,0,.019,1.37,3.91,.33,.083,.14,M.stones[2]);
+  brick(shop,0,1.00,-.91,4.27,1.66,.21,.21,M.wood);
+  brick(shop,0,1.10,-.785,2.73,1.19,.067,.18,M.inset);
+  for(const x of [-2.03,2.03]) {
+    for(const z of [-.85,.80]) {
+      brick(shop,x,1.02,z,.20,1.79,.20,.067,M.wood);
+      slab(shop,x,.28,z,.32,.31,.23,.063,M.endwood);
+      slab(shop,x,1.87,z,.36,.33,.16,.063,M.honey);
+    }
+    bar(shop,[x,1.42,.81],[x*.75,1.87,.81],.11,.13,M.honey);
+    slab(shop,x,.58,0,.17,1.48,.11,.054,M.honey);
+    for(const z of [-.59,.61])
+      brick(shop,x,.387,z,.10,.33,.10,.03,M.wood);
+  }
+  brick(shop,0,1.876,.815,4.48,.194,.22,.071,M.endwood);
+  brick(shop,0,1.876,-.85,4.48,.194,.22,.071,M.wood);
+  const profile=[
+    [-1.15,1.89],[-.90,2.00],[-.56,2.10],[-.16,2.15],
+    [.22,2.12],[.58,2.05],[.92,1.94],[1.04,1.88]
+  ];
+  for(let i=0;i<20;i++) {
+    const x=-2.24+i*.235;
+    const points=profile.map(([z,y],j)=>[x,y+.012*Math.sin(i*2+j*.42),z]);
+    const tile=tube(shop,points,.133,M.roof[i%M.roof.length],36);
+    // 每根弧瓦只压扁横截面，不缩短屋面弧线。
+    tile.geometry.translate(-x,0,0);
+    tile.scale.x=.94; tile.position.x=x;
+  }
+  for(const x of [-2.37,2.37])
+    tube(shop,profile.map(([z,y])=>[x,y-.036,z]),.070,M.honey,34);
+
+  const wavePoints=[];
+  for(let i=0;i<=36;i++) {
+    const u=i/36;
+    const x=mix(-2.25,2.25,u);
+    const envelope=.032+.105*Math.pow(Math.sin(PI*u),1.3);
+    const y=1.865+envelope*Math.sin(u*TAU*2.18-.51);
+    wavePoints.push([x,y,1.034]);
+    if(i%3===0) {
+      oval(shop,x,y,1.044,.029,.032,.024,M.lamp,false);
+    }
+  }
+  tube(shop,wavePoints,.014,M.lampLow,72,false);
+  for(const u of [0,.25,.5,.75,1]) {
+    const x=mix(-2.25,2.25,u);
+    bar(shop,[x,1.99,.981],[x,1.89,1.032],.024,.028,M.brass,.01);
+  }
+
+  function lantern(parent,x,y,z,s=.20) {
+    const o=group(parent,x,y,z);
+    const glass = new T.MeshPhysicalMaterial({
+      color:'#ffd7a8',transmission:.72,ior:1.41,roughness:.16,
+      thickness:.16,clearcoat:.35,transparent:false
+    });
+    oval(o,0,0,0,s*.69,s,s*.69,glass,false);
+    oval(o,0,-.045,0,s*.27,s*.52,s*.27,M.lamp,false);
+    for(const h of [-1,1]) {
+      const cap=disk(o,0,s*h*.885,0,s*.56,.046,M.darkBrass);
+      cap.rotation.x=0;
+      ring(o,0,s*h*.67,0,s*.59,.018,M.brass,PI/2);
+    }
+    for(let i=0;i<4;i++) {
+      const a=i*PI/2+PI/4, dx=s*.66*Math.cos(a), dz=s*.66*Math.sin(a);
+      tube(o,[[dx*.69,-s*.86,dz*.69],[dx,0,dz],[dx*.70,s*.88,dz*.70]],
+        .012,M.brass,12);
+    }
+    tube(o,[[0,s*.87,0],[0,s*1.16,0],[.06,s*1.35,0],[.13,s*1.40,0]],
+      .021,M.darkBrass,12);
+    const light=new T.PointLight('#ffc087',1.65,3.6,2);
+    light.position.set(0,.02,.14);
+    o.add(light);
+    return o;
+  }
+  lantern(shop,-1.81,1.49,.64,.16);
+  lantern(shop,1.82,1.48,.65,.16);
+  lantern(world,-2.66,2.18,1.13,.165);
+
+  // 窗内工作台、卷起来的纸和靠墙的小共鸣板。
+  const bench=group(shop,-.83,.20,-.48);
+  for(const x of [-.76,.76]) {
+    bar(bench,[x,-.016,-.20],[x,.59,-.20],.103,.105,M.wood);
+    bar(bench,[x,-.016,.20],[x,.59,.20],.103,.105,M.wood);
+  }
+  slab(bench,0,.582,0,1.78,.66,.102,.064,M.honey);
+  const roll=lathe(bench,[[0,-.16],[.082,-.16],[.086,.16],[.04,.16],[.035,.105]],
+    M.ivory,.33,.707,.02,28);
+  roll.rotation.set(0,.21,PI/2-.12);
+  const paper=slab(bench,-.34,.644,.025,.59,.38,.022,.044,M.score);
+  paper.rotation.z=.18;
+  const tool=bar(bench,[-.66,.683,.17],[-.26,.713,.26],.045,.048,M.brass);
+  tool.castShadow=true;
+  oval(bench,-.65,.69,.17,.109,.053,.051,M.wood);
+
+  const resonator=group(shop,1.20,.65,-.57);
+  resonator.rotation.z=-.13;
+  brick(resonator,0,.02,0,.68,.78,.19,.29,M.honey);
+  disk(resonator,0,.15,.112,.12,.029,M.inset);
+  for(const x of [-.075,-.025,.025,.075])
+    tube(resonator,[[x,-.26,.12],[x,-.08,.125],[x,.16,.128],[x,.44,.119]],
+      .008,M.lightBrass,13,false);
+  brick(resonator,0,.49,0,.19,.30,.14,.057,M.wood);
+
+  // 铃架露在檐外。齿轮、拨爪、键轴、击槌和铃口都能从正面检查。
+  const KEY_Y=2.985, KEY_Z=1.165;
+  const BELL_Z=1.482, BELL_TOP=3.692;
+  const keys=[];
+  const keyOffsets=[-.60,-.30,0,.30,.60];
+  const frequencies=[392,440,523.251,587.330,659.255];
+
+  for(const side of [-1,1]) {
+    const x=WX+side*.92;
+    bar(world,[x,2.05,-.19],[x,3.78,1.12],.105,.105,M.wood);
+    bar(world,[x,2.32,.01],[x,2.93,1.47],.107,.091,M.honey);
+    bar(world,[x,2.93,1.47],[x,3.80,1.47],.097,.095,M.darkBrass);
+    bar(world,[x,3.81,1.12],[x,3.81,1.50],.084,.085,M.brass);
+    rivet(world,x,3.77,1.533,.049);
+  }
+  bar(world,[WX-.99,3.782,BELL_Z],[WX+.99,3.782,BELL_Z],
+    .137,.10,M.wood,.044);
+  bar(world,[WX-.93,KEY_Y,KEY_Z],[WX+.93,KEY_Y,KEY_Z],
+    .064,.072,M.lightBrass,.023);
+
+  // 回程时铜指沿自身铰轴向后折，和键尾留出距离。
+  const flipper=group(linkage,WX,railY,rodZ);
+  const finger=group(flipper,0,0,.096);
+  tube(finger,[[0,0,-.043],[.003,.049,-.015],[.006,.107,.023],
+    [.011,.149,.034]],.032,M.lightBrass,20);
+  oval(finger,.010,.149,.034,.040,.031,.044,M.lightBrass);
+  disk(flipper,0,0,.125,.057,.091,M.darkBrass);
+
+  // 五个铃口同高，铃身大小不同；槌点在朝镜头一侧的铃口边缘。
+  const BELL_LIP=3.145;
+  const HAMMER_Z=.443, HAMMER_Y=.037, HAMMER_R=.052;
+  const idleTop=KEY_Y+HAMMER_Y+HAMMER_R;
+  const hitAngle=.205;
+  const camPeak=.247;
+  const contactDX=-.018;
+  const camStart=-.117;
+  const camEnd=.100;
+  // hitAngle 解的是 y = KEY_Y + HY cos(a) + HZ sin(a) + R。
+  // 微调每只槌冠高度，使动画编码的阈值对应实际相切面。
+  const crownLift=BELL_LIP-(KEY_Y+HAMMER_Y*Math.cos(hitAngle)
+    +HAMMER_Z*Math.sin(hitAngle)+HAMMER_R);
+
+  function apertureBell(parent,r,h,mat) {
+    const p=[
+      [r*.14,0],[r*.32,0],[r*.44,-h*.055],
+      [r*.54,-h*.18],[r*.59,-h*.40],[r*.69,-h*.65],
+      [r*.86,-h*.88],[r,-h*.964],[r*.994,-h],
+      [r*.855,-h],[r*.821,-h*.948],[r*.73,-h*.883],
+      [r*.60,-h*.68],[r*.48,-h*.46],[r*.38,-h*.29],
+      [r*.25,-h*.21],[0,-h*.195],[0,0]
+    ];
+    return lathe(parent,p,mat,0,0,0,56);
+  }
+
+  for(let i=0;i<5;i++) {
+    const x=WX+keyOffsets[i];
+    const r=.148-i*.0083;
+    const h=.458-i*.039;
+    const top=BELL_LIP+h;
+    const hanger=group(world,x,3.737,BELL_Z);
+    const hangLoop=ring(hanger,0,-.015,0,.063,.014,M.darkBrass);
+    hangLoop.rotation.y=.26;
+    const bellAssembly=group(world,x,top+.029,BELL_Z);
+    tube(world,[[x,3.742,BELL_Z],[x,3.713,BELL_Z],
+      [x,top+.049,BELL_Z],[x,top+.028,BELL_Z]],.018,M.darkBrass,16);
+    apertureBell(group(bellAssembly,0,-.029,0),r,h,M.brass);
+    ring(bellAssembly,0,-.029-h*.82,0,r*.835,.012,M.lightBrass,PI/2);
+    ring(bellAssembly,0,-.028-h*.24,0,r*.556,.010,M.lightBrass,PI/2);
+    oval(bellAssembly,0,-.005,0,.058,.039,.057,M.darkBrass);
+    oval(bellAssembly,0,-.034-h*.83,.001,.033,.054,.031,M.darkBrass);
+
+    const key=group(world,x,KEY_Y,KEY_Z);
+    const pivot=ring(key,0,0,0,.045,.012,M.darkBrass);
+    pivot.rotation.y=PI/2;
+    brick(key,0,0,.043,.132,.063,.523,.027,i%2?M.honey:M.wood);
+    oval(key,0,.006,-.215,.055,.035,.048,M.brass);
+    tube(key,[[0,.002,.19],[0,.010,.29],[0,.016,.36],[0,.030,HAMMER_Z]],
+      .028,M.wood,18);
+    const yCorrected=HAMMER_Y+crownLift/Math.cos(hitAngle);
+    oval(key,0,yCorrected,HAMMER_Z,.055,HAMMER_R,.079,M.ivory);
+    oval(key,0,.011,.322,.072,.041,.061,M.honey);
+    keys.push({key,bell:bellAssembly,x,i,struck:-Infinity});
+  }
+  // 琴架两侧的橡胶限位块不参与驱动。
+  for(const x of [WX-.79,WX+.79]) {
+    brick(world,x,KEY_Y-.125,1.37,.118,.117,.15,.036,M.inset);
+  }
+
+  // 听众席是放射排列的短弧木凳，而不是把一整圈遮在乐器前。
+  const seatsCenterZ=.44;
+  function seatAt(r,a,index) {
+    const x=WX+r*Math.sin(a), z=seatsCenterZ+r*Math.cos(a);
+    const o=group(world,x,lowY,z);
+    o.rotation.y=a;
+    shadow(world,x,lowY,z,1.11,.57,.38);
+    const tall=r>2?.33:.24;
+    for(const xx of [-.37,.37]) {
+      slab(o,xx,.033,-.005,.21,.30,.09,.049,M.stones[3]);
+      bar(o,[xx,.019,0],[xx,tall,.01],.14,.19,M.wood);
+    }
+    slab(o,0,tall,.017,.94,.357,.09,.074,index%2?M.honey:M.wood);
+    tube(o,[[-.44,tall+.16,.142],[-.15,tall+.18,.18],
+      [.17,tall+.18,.18],[.44,tall+.16,.142]],.049,M.honey,20);
+    for (const xx of [-.33,.33]) {
+      bar(o,[xx,tall-.025,.148],[xx,tall+.175,.166],.053,.065,M.endwood);
+    }
+    return {o,x,z,tall,a};
+  }
+  [-.79,0,.79].forEach((a,i)=>seatAt(1.33,a,i));
+  const outer=[-1.05,-.53,0,.53,1.05].map((a,i)=>seatAt(2.17,a,i));
+  const catBench=outer[3];
+  slab(catBench.o,.018,catBench.tall+.071,-.029,.51,.30,.091,.10,M.cushion)
+    .rotation.z=.112;
+
+  // 植栽在地形边缘成簇，保留主通路与机械剪影。
+  const sways=[];
+  function tuft(x,y,z,s,flower=false) {
+    const o=group(world,x,y-.013,z);
+    const phase=x*.73+z*.61+range(0,.8);
+    shadow(world,x,y,z,.44*s,.36*s,.28);
+    for(let i=0;i<4;i++) {
+      const a=(i*.25+range(-.08,.08))*TAU;
+      const t=range(.10,.17)*s;
+      const h=range(.17,.29)*s;
+      const leaf=oval(o,t*Math.cos(a),h*.56,t*Math.sin(a),
+        .069*s,h*.68,.062*s,M.fern[i]);
+      leaf.rotation.z=-.52*Math.cos(a);
+      leaf.rotation.x=.52*Math.sin(a);
+    }
+    if(flower) {
+      const h=.37*s;
+      tube(o,[[0,0,0],[.025*s,h*.33,0],[-.017*s,h*.69,.01],[.02*s,h,0]],
+        .017*s,M.fern[1],12);
+      for(let i=0;i<5;i++) {
+        const a=i*TAU/5;
+        oval(o,(.02+.061*Math.cos(a))*s,h+.007*s,.061*s*Math.sin(a),
+          .041*s,.022*s,.042*s,M.petal);
+      }
+      oval(o,.02*s,h+.019*s,0,.032*s,.023*s,.031*s,M.ivory);
+    }
+    sways.push({o,phase});
+  }
+  for(const [x,y,z] of [
+    [-6.38,highY,1.98],[-6.78,highY,.29],[-5.35,highY,2.14],
+    [-3.13,highY,2.04],[-2.32,highY,.75],[-2.26,highY,-1.5],
+    [-1.25,.05,2.74],[.08,.05,2.87],[1.72,lowY,2.69],
+    [2.35,lowY,2.82],[3.10,lowY,3.05],[5.55,lowY,3.12],
+    [6.53,lowY,2.46],[6.80,lowY,1.09],[6.80,lowY,-1.66]
+  ]) {
+    tuft(x,y,z,range(.75,1.15),true);
+    tuft(x+.21,y,z-.14,range(.46,.79),false);
+  }
+  for(const [x,y,z,s] of [
+    [-6.50,highY,1.79,.16],[-5.89,highY,2.15,.12],[-2.16,highY,1.77,.17],
+    [-.42,.01,2.69,.15],[.22,.01,2.65,.20],[1.31,lowY,2.40,.20],
+    [3.15,lowY,3.22,.16],[5.37,lowY,3.18,.15],[6.66,lowY,2.20,.14]
+  ]) oval(world,x,y+s*.37-.02,z,s,s*.43,s*.68,M.stones[1]);
+
+  // 仓鼠：呼吸的根节点在脚底，拧劲通过外侧手臂实际接到钥匙。
+  const ham=group(world,-6.02,highY,.77);
+  shadow(world,ham.position.x,highY,ham.position.z,.82,.55,.45);
+  const hamSoft=group(ham);
+  oval(hamSoft,-.043,.240,0,.266,.254,.221,M.hamster);
+  oval(hamSoft,-.027,.239,.168,.193,.197,.083,M.cream);
+  oval(hamSoft,.028,.482,-.011,.257,.200,.209,M.hamster);
+  oval(hamSoft,.164,.445,.155,.135,.106,.102,M.cream);
+  for(const side of [-1,1]) {
+    const ear=oval(hamSoft,.022+side*.157,.649,-.045,.084,.099,.055,M.hamster);
+    ear.rotation.z=-side*.21;
+    oval(hamSoft,.022+side*.157,.656,.001,.053,.065,.022,M.blush);
+    oval(ham,side*.131,.038,.127,.106,.058,.107,M.hamster);
+  }
+  for(const [x,y,z] of [[-.066,.503,.177],[.142,.507,.173]]) {
+    oval(hamSoft,x,y,z,.025,.034,.019,M.dark);
+    oval(hamSoft,x-.006,y+.011,z+.016,.008,.008,.005,M.ivory,false);
+  }
+  oval(hamSoft,.173,.467,.245,.031,.023,.018,M.dark);
+  oval(hamSoft,-.132,.440,.166,.056,.034,.027,M.blush);
+  oval(hamSoft,-.219,.257,.15,.078,.115,.069,M.hamster).rotation.z=-.42;
+  const armA=oval(world,0,0,0,.066,.13,.065,M.hamster);
+  const armB=oval(world,0,0,0,.060,.13,.060,M.cream);
+  const windingPaw=oval(world,0,0,0,.068,.050,.059,M.cream);
+
+  const spare=group(world,-5.78,highY+.030,1.107);
+  spare.rotation.y=.31;
+  tube(spare,[[-.19,0,0],[-.09,.005,0],[.05,.004,0],[.13,0,0]],
+    .022,M.brass,14);
+  ring(spare,-.195,0,0,.069,.018,M.brass,PI/2);
+  bar(spare,[.09,0,0],[.10,.004,.078],.033,.036,M.brass,.012);
+
+  // 兔子和谱架共享局部坐标。扶谱的手跟随架板，而不是只在附近晃动。
+  const duet=group(world,5.21,lowY+.20,-.47);
+  const rabbit=group(duet,.37,0,-.015);
+  const rabbitSoft=group(rabbit);
+  oval(rabbitSoft,.009,.213,0,.19,.228,.159,M.rabbit);
+  oval(rabbitSoft,-.013,.402,.013,.212,.177,.174,M.rabbit);
+  oval(rabbitSoft,-.038,.197,.127,.140,.117,.055,M.scarf);
+  oval(rabbitSoft,.160,.122,-.123,.097,.093,.088,M.cream);
+  for(const side of [-1,1]) {
+    const e=group(rabbitSoft,-.023+side*.107,.513,-.015);
+    e.rotation.z=side===1?-.29:.15;
+    oval(e,0,.132,0,.071,.201,.052,M.rabbit);
+    oval(e,0,.149,.038,.041,.144,.021,M.blush);
+    oval(rabbit,side*.087,.039,.079,.089,.048,.086,M.rabbit);
+    oval(rabbitSoft,side*.082-.021,.425,.164,.020,.027,.011,M.dark);
+    oval(rabbitSoft,side*.124-.021,.376,.154,.032,.019,.014,M.blush);
+  }
+  oval(rabbitSoft,-.027,.386,.181,.017,.013,.013,M.blush);
+  oval(rabbitSoft,.146,.224,.095,.067,.102,.059,M.rabbit).rotation.z=.29;
+
+  const scoreStand=group(duet,-.132,0,.196);
+  for(const [x,z] of [[-.14,.095],[.132,.099],[.012,-.139]]) {
+    bar(scoreStand,[0,.10,0],[x,.021,z],.051,.057,M.wood,.021);
+  }
+  bar(scoreStand,[0,.047,0],[0,.51,0],.052,.059,M.darkBrass);
+  const board=group(scoreStand,0,.56,.018);
+  board.rotation.x=-.25;
+  brick(board,0,0,0,.488,.303,.051,.045,M.honey);
+  brick(board,-.012,.010,.03,.414,.260,.014,.02,M.score,false);
+  brick(board,0,-.148,.047,.508,.048,.072,.023,M.wood);
+  const rabbitGrip=group(board,.211,-.069,.059);
+  oval(rabbitGrip,0,0,0,.046,.041,.046,M.rabbit);
+  const rabbitArm=oval(duet,0,0,0,.049,.12,.046,M.rabbit);
+
+  // 小猫把前爪搭在坐垫边，尾巴通过根节点轻摆。
+  const cat=group(catBench.o,.012,catBench.tall+.109,-.024);
+  cat.rotation.y=PI-.55;
+  const catSoft=group(cat);
+  oval(catSoft,0,.123,-.035,.198,.136,.142,M.cat);
+  oval(catSoft,-.073,.216,.067,.162,.139,.126,M.cat);
+  for(const side of [-1,1]) {
+    const ear=oval(catSoft,-.075+side*.100,.328,.048,.048,.081,.039,M.cat);
+    ear.rotation.z=side*-.32;
+    const inside=oval(catSoft,-.075+side*.103,.341,.076,.026,.050,.018,M.blush);
+    inside.rotation.z=side*-.32;
+    const x=-.076+side*.058;
+    tube(catSoft,[[x-.022,.228,.177],[x,.221,.187],[x+.022,.227,.179]],
+      .008,M.dark,10,false);
+    oval(cat,-.068+side*.083,.040,.094,.065,.044,.085,M.cat);
+  }
+  oval(catSoft,-.082,.192,.190,.022,.015,.014,M.blush);
+  oval(catSoft,.086,.198,-.003,.078,.065,.094,M.catPatch);
+  const tail=group(cat,.130,.066,-.097);
+  tube(tail,[[0,0,0],[.107,.019,-.041],[.181,.044,-.025],
+    [.199,.061,.061],[.153,.071,.108],[.101,.061,.106]],.038,M.catPatch,27);
+
+  const motes=[];
+  const moteMat=lit('#f4c58d',1.12);
+  for(let i=0;i<24;i++) {
+    const x=range(-7.25,7.25), y=range(.79,5.75), z=range(-2.98,2.69);
+    const p=oval(world,x,y,z,.018,.018,.018,moteMat,false);
+    motes.push({p,x,y,z,phase:range(0,TAU),speed:range(.28,.65),size:range(.009,.023)});
+  }
+
+  // 音色在浏览器内合成，没有循环音乐，也没有独立的音符计时器。
+  let audio=null, master=null, muted=true;
+  const soundButton=document.querySelector('#sound');
+  soundButton.addEventListener('click',async()=>{
+    if(!muted) {
+      muted=true;
+      master.gain.setTargetAtTime(0,audio.currentTime,.025);
+    } else {
+      try {
+        if(!audio) {
+          const AudioContext=window.AudioContext || window.webkitAudioContext;
+          if(!AudioContext) throw new Error('Web Audio unavailable');
+          audio=new AudioContext();
+          master=audio.createGain();
+          master.gain.value=0;
+          const compressor=audio.createDynamicsCompressor();
+          compressor.threshold.value=-15;
+          compressor.ratio.value=3;
+          master.connect(compressor);
+          compressor.connect(audio.destination);
+        }
+        await audio.resume();
+        master.gain.setTargetAtTime(.59,audio.currentTime,.04);
+        muted=false;
+        notice.hidden=true;
+      } catch {
+        notice.textContent='此浏览器未能开启铃音，仍可观看敲击动作。';
+        notice.hidden=false;
+      }
+    }
+    soundButton.textContent=muted?'开启铃音':'关闭铃音';
+    soundButton.setAttribute('aria-pressed',String(!muted));
+  });
+
+  function chime(index) {
+    if(muted || !audio || audio.state!=='running') return;
+    const f=frequencies[index], t=audio.currentTime+.004;
+    const voice=audio.createGain();
+    if(audio.createStereoPanner) {
+      const panner=audio.createStereoPanner();
+      panner.pan.value=(index-2)*.23;
+      voice.connect(panner); panner.connect(master);
+    } else voice.connect(master);
+    const partials=[
+      [1,.123,1.16],[2.013,.034,.69],[2.736,.024,.37],
+      [4.084,.013,.23],[5.39,.008,.14]
+    ];
+    let running=partials.length;
+    for(const [ratio,gain,decay] of partials) {
+      const osc=audio.createOscillator(), envelope=audio.createGain();
+      osc.type='sine'; osc.frequency.value=f*ratio;
+      envelope.gain.setValueAtTime(.0001,t);
+      envelope.gain.exponentialRampToValueAtTime(gain,t+.008);
+      envelope.gain.exponentialRampToValueAtTime(.0001,t+decay);
+      osc.connect(envelope); envelope.connect(voice);
+      osc.start(t); osc.stop(t+decay+.025);
+      osc.onended=()=>{
+        osc.disconnect(); envelope.disconnect();
+        if(--running===0) voice.disconnect();
+      };
+    }
+  }
+
+  // 单一动力链：拧动 -> 储能 -> 发条筒放能 -> 齿轮 -> 轭 ->
+  // 滑杆 -> 单向铜指 -> 对应键 -> 槌冠到达铃口 -> 铃摆和音频。
+  let simTime=0, theta=0, windAngle=0, charge=.57, omega=0;
+  const MAX_OMEGA=1.105;
+  const contactPhase=keys.map(k=>Math.acos(
+    clamp(-(k.x+contactDX-WX)/stroke,-1,1)
+  ));
+
+  function camDepth(dx) {
+    if(dx<=camStart || dx>=camEnd) return 0;
+    if(dx<contactDX) return hitAngle*smooth(camStart,contactDX,dx);
+    if(dx<.017) return mix(hitAngle,camPeak,smooth(contactDX,.017,dx));
+    return camPeak*(1-smooth(.017,camEnd,dx));
+  }
+
+  function advance(dt) {
+    const before=theta;
+    simTime+=dt;
+    const windSpeed=(1-smooth(.78,.92,charge))*
+      (.92+.16*Math.sin(simTime*1.36)+.07*Math.sin(simTime*2.72));
+    windAngle+=windSpeed*dt;
+    charge+=windSpeed*.115*dt;
+    const desired=MAX_OMEGA*smooth(.03,.43,charge);
+    omega=mix(omega,desired,1-Math.exp(-dt*3.9));
+    const cost=.089*omega*(.89+.11*Math.cos(theta*2-.31));
+    charge=clamp(charge-cost*dt,0,1);
+    theta+=omega*dt;
+
+    for(let i=0;i<keys.length;i++) {
+      const target=contactPhase[i];
+      const cycle=Math.floor((before-target)/TAU)+1;
+      const crossing=cycle*TAU+target;
+      if(crossing<=theta && theta>before) {
+        const age=(theta-crossing)/(theta-before)*dt;
+        keys[i].struck=simTime-age;
+        chime(i);
+      }
+    }
+  }
+
+  const motionUp=V(0,1,0);
+  function limb(o,a,b,rx,rz) {
+    const d=b.clone().sub(a);
+    o.position.copy(a).lerp(b,.5);
+    o.quaternion.setFromUnitVectors(motionUp,d.clone().normalize());
+    o.scale.set(rx,d.length()*.5+.041,rz);
+  }
+
+  function pose() {
+    const phase=theta%TAU;
+    const dx=-stroke*Math.cos(phase);
+    const forward=phase<PI;
+    const x=WX+dx;
+    big.rotation.z=-phase;
+    const pinionPhase=pinAngle+PI-(bigTeeth/smallTeeth)*pinAngle
+      +PI/smallTeeth;
+    pinion.rotation.z=pinionPhase+theta*bigTeeth/smallTeeth;
+    yoke.position.x=GX+dx;
+    linkage.position.x=dx;
+    dialFast.rotation.z=-theta/12;
+    dialSlow.rotation.z=-.53-theta/144;
+    arbor.rotation.z=windAngle;
+
+    const turns=2.33+2.24*charge;
+    for(let i=0;i<springTurns;i++) {
+      const u=i/(springTurns-1);
+      const a=windAngle+TAU*turns*u;
+      const r=.072+.133*u;
+      springPositions[i*3]=r*Math.cos(a);
+      springPositions[i*3+1]=r*Math.sin(a);
+      springPositions[i*3+2]=0;
+    }
+    springGeo.attributes.position.needsUpdate=true;
+
+    // 远离任何键时拨爪才换向，所以回程不可能把某个键再击一次。
+    const folding=smooth(PI-.24,PI+.31,phase)*
+      (1-smooth(TAU-.32,TAU-.045,phase));
+    finger.rotation.x=-1.35*folding;
+    finger.position.y=-.13*folding;
+    for(const k of keys) {
+      const angle=forward?camDepth(x-k.x):0;
+      k.key.rotation.x=-angle;
+      const elapsed=simTime-k.struck;
+      k.bell.rotation.x=elapsed<1.50
+        ?.108*Math.exp(-elapsed*3.5)*Math.sin(elapsed*38)
+        :0;
+      k.bell.rotation.z=elapsed<1.50
+        ?.019*Math.exp(-elapsed*4.5)*Math.sin(elapsed*32)
+        :0;
+    }
+
+    function breathe(o,amp,rate,offset) {
+      const s=Math.sin(simTime*rate+offset)*amp;
+      const lateral=1/Math.sqrt(1+s);
+      o.scale.set(lateral,1+s,lateral);
+    }
+    breathe(hamSoft,.039,2.60,0);
+    hamSoft.rotation.z=.064+.057*Math.sin(windAngle);
+    breathe(rabbitSoft,.022,2.20,.71);
+    breathe(catSoft,.043,2.16,1.76);
+    board.rotation.z=-.106+.067*(.5+.5*Math.sin(simTime*.72));
+    tail.rotation.y=.15*Math.sin(simTime*1.51+.4);
+
+    const paw=V(PX+windRadius*Math.cos(windAngle),
+      PY+windRadius*Math.sin(windAngle),.943);
+    const shoulder=V(-5.824,highY+.333,.86);
+    const elbow=shoulder.clone().lerp(paw,.48).add(V(-.004,-.064,.055));
+    windingPaw.position.copy(paw);
+    limb(armA,shoulder,elbow,.066,.064);
+    limb(armB,elbow,paw,.055,.053);
+    board.updateWorldMatrix(true,true);
+    const grip=duet.worldToLocal(rabbitGrip.getWorldPosition(V()));
+    limb(rabbitArm,V(.246,.285,.083),grip,.048,.047);
+
+    for(const item of sways) {
+      item.o.rotation.z=Math.sin(simTime*1.16+item.phase)*.069;
+      item.o.rotation.x=Math.sin(simTime*.87+item.phase*1.28)*.041;
+    }
+    for(const m of motes) {
+      const p=simTime*m.speed+m.phase;
+      m.p.position.set(m.x+.22*Math.sin(p),m.y+.17*Math.sin(p*.79),
+        m.z+.13*Math.cos(p*.62));
+      m.p.scale.setScalar(m.size*(.68+.32*Math.sin(p*1.61)));
+    }
+  }
+
+  // 33° 窄视场；用构图包围盒对两个方向分别求取最小容纳距离。
+  const camera=new T.PerspectiveCamera(33,1,.1,140);
+  const target=V(0,2.09,.03);
+  const orbit={
+    az:.27,el:.435,zoom:1,
+    azGoal:.27,elGoal:.435,zoomGoal:1
+  };
+  const bound=[];
+  for(const x of [-7.59,7.59])
+    for(const y of [-.59,4.91])
+      for(const z of [-3.97,3.97]) bound.push(V(x,y,z));
+  // 钟楼最高点另算，不用把整片低地的包围盒抬到塔顶。
+  for(const x of [-6.30,-2.70])
+    for(const z of [-1.32,.65]) bound.push(V(x,5.66,z));
+
+  const zAxis=V(), xAxis=V(), yAxis=V(), tmpV=V(), up=V(0,1,0);
+  function updateCamera() {
+    const ce=Math.cos(orbit.el);
+    zAxis.set(Math.sin(orbit.az)*ce,Math.sin(orbit.el),Math.cos(orbit.az)*ce);
+    xAxis.crossVectors(up,zAxis).normalize();
+    yAxis.crossVectors(zAxis,xAxis).normalize();
+    const vTan=Math.tan(THREE_DEG(33/2));
+    const hTan=vTan*camera.aspect;
+    let fit=0;
+    for(const p of bound) {
+      tmpV.copy(p).sub(target);
+      const along=tmpV.dot(zAxis);
+      fit=Math.max(fit,along+Math.abs(tmpV.dot(xAxis))/hTan,
+        along+Math.abs(tmpV.dot(yAxis))/vTan);
+    }
+    camera.position.copy(target).addScaledVector(zAxis,fit*1.035*orbit.zoom);
+    camera.lookAt(target);
+  }
+  function THREE_DEG(a) {return a*PI/180;}
+  function resize() {
+    const w=window.innerWidth,h=Math.max(window.innerHeight,1);
+    renderer.setSize(w,h,false);
+    camera.aspect=w/h;
+    camera.updateProjectionMatrix();
+    updateCamera();
+  }
+  window.addEventListener('resize',resize);
+  resize();
+
+  const pointers=new Map();
+  const viewport=renderer.domElement;
+  const pinchDistance=()=>{
+    const [a,b]=pointers.values();
+    return Math.hypot(a.x-b.x,a.y-b.y);
+  };
+  viewport.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse' && e.button!==0) return;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    viewport.setPointerCapture(e.pointerId);
+  });
+  viewport.addEventListener('pointermove',e=>{
+    const old=pointers.get(e.pointerId);
+    if(!old) return;
+    const two=pointers.size===2;
+    const distance=two?pinchDistance():0;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pointers.size===1) {
+      orbit.azGoal-=(e.clientX-old.x)*.0048;
+      orbit.elGoal=clamp(orbit.elGoal+(e.clientY-old.y)*.0042,.16,1.06);
+    } else if(two && distance>8) {
+      orbit.zoomGoal=clamp(orbit.zoomGoal*distance/Math.max(pinchDistance(),8),.53,1.65);
+    }
+  });
+  for(const event of ['pointerup','pointercancel','lostpointercapture'])
+    viewport.addEventListener(event,e=>pointers.delete(e.pointerId));
+  viewport.addEventListener('wheel',e=>{
+    e.preventDefault();
+    const unit=e.deltaMode===1?16:e.deltaMode===2?innerHeight:1;
+    orbit.zoomGoal=clamp(orbit.zoomGoal*Math.exp(e.deltaY*unit*.0011),.53,1.65);
+  },{passive:false});
+  document.querySelector('#home').addEventListener('click',()=>{
+    orbit.azGoal=.27+Math.round((orbit.az-.27)/TAU)*TAU;
+    orbit.elGoal=.435; orbit.zoomGoal=1;
+  });
+
+  const still=document.querySelector('#still');
+  const preference=matchMedia('(prefers-reduced-motion: reduce)');
+  let paused=preference.matches;
+  function setPauseLabel() {
+    still.textContent=paused?'播放':'暂停';
+    still.setAttribute('aria-pressed',String(paused));
+  }
+  setPauseLabel();
+  still.addEventListener('click',()=>{paused=!paused;setPauseLabel();});
+
+  let last=performance.now();
+  document.addEventListener('visibilitychange',()=>{last=performance.now();});
+  renderer.setAnimationLoop(now=>{
+    const dt=clamp((now-last)*.001,0,.048);
+    last=now;
+    if(!paused && !document.hidden) advance(dt);
+    pose();
+    const damping=1-Math.pow(.925,dt*60);
+    orbit.az=mix(orbit.az,orbit.azGoal,damping);
+    orbit.el=mix(orbit.el,orbit.elGoal,damping);
+    orbit.zoom=mix(orbit.zoom,orbit.zoomGoal,damping);
+    updateCamera();
+    renderer.render(scene,camera);
+  });
+}
+</script>
+</body>
+</html>

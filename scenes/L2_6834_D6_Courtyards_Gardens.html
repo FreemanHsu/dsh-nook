@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#e6e3d8">
+<title>听水庭 · 雨蛙的洗手台</title>
+<style>
+  * { box-sizing:border-box }
+  html,body { margin:0;height:100%;overflow:hidden;background:#e6e3d8 }
+  canvas { display:block;width:100%;height:100%;touch-action:none;cursor:grab }
+  canvas:active { cursor:grabbing }
+  .caption {
+    position:fixed;left:clamp(20px,4vw,64px);bottom:clamp(18px,4vh,48px);
+    color:#566153;pointer-events:none;user-select:none;
+    font:500 15px/1.7 "Songti SC","Noto Serif CJK SC",serif;
+    letter-spacing:.28em;
+  }
+  .caption small {
+    display:block;font:10px/1.8 system-ui,sans-serif;
+    letter-spacing:.12em;opacity:.72
+  }
+</style>
+</head>
+<body>
+<canvas id="garden" aria-label="听水庭：拖动旋转，滚轮或双指缩放，双击复位"></canvas>
+<div class="caption">听水庭<small>一瓢清水，半畦晴砂</small></div>
+
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+import * as T from './three.module.min.js';
+
+const cv = document.querySelector('#garden');
+const renderer = new T.WebGLRenderer({
+  canvas:cv,
+  antialias:true,
+  alpha:false,
+  powerPreference:'high-performance'
+});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.8));
+renderer.outputColorSpace = T.SRGBColorSpace;
+renderer.toneMapping = T.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+
+const scene = new T.Scene();
+scene.background = new T.Color('#e6e3d8');
+scene.fog = new T.FogExp2('#e6e3d8',.024);
+const camera = new T.PerspectiveCamera(30,1,.05,100);
+const TAU = 2*Math.PI;
+const clamp = T.MathUtils.clamp;
+const lerp = T.MathUtils.lerp;
+const vec = (x,y,z)=>new T.Vector3(x,y,z);
+let seed = 274831;
+function random(){
+  seed = (Math.imul(seed,1664525)+1013904223)>>>0;
+  return seed/4294967296;
+}
+function range(a,b){return lerp(a,b,random())}
+
+function group(parent,x=0,y=0,z=0){
+  const g = new T.Group();
+  parent.add(g);
+  g.position.set(x,y,z);
+  return g;
+}
+function mesh(p,geo,mat,x=0,y=0,z=0){
+  const m = new T.Mesh(geo,mat);
+  m.position.set(x,y,z);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  p.add(m);
+  return m;
+}
+function standard(color,roughness=.8,extras={}){
+  return new T.MeshStandardMaterial({color,roughness,...extras});
+}
+function glaze(color,coat=.55,rough=.32,extras={}){
+  return new T.MeshPhysicalMaterial({
+    color,
+    roughness:rough,
+    clearcoat:coat,
+    clearcoatRoughness:.15,
+    ...extras
+  });
+}
+
+// 柔光棚：保留深浅不同的反光区域，使湿釉边沿有可读的形状。
+{
+  const studio = new T.Scene();
+  studio.background = new T.Color('#b6c5c0');
+  function card(x,y,z,w,h,color,power){
+    const m = mesh(studio,new T.PlaneGeometry(w,h),
+      new T.MeshBasicMaterial({
+        color:new T.Color(color).multiplyScalar(power),
+        side:T.DoubleSide
+      }),x,y,z);
+    m.lookAt(0,0,0);
+  }
+  card(-4,6,3,6,5,'#fff2d9',4);
+  card(4,2,-3,2,6,'#d4edff',2.7);
+  card(1,0,6,3,5,'#657366',.65);
+  const bake = new T.PMREMGenerator(renderer);
+  const env = bake.fromScene(studio,.055);
+  scene.environment = env.texture;
+  bake.dispose();
+  studio.traverse(o=>{
+    if(o.isMesh){o.geometry.dispose();o.material.dispose()}
+  });
+}
+scene.add(new T.HemisphereLight('#fff2df','#c3d0c5',1));
+const sun = new T.DirectionalLight('#fff0d4',2.55);
+sun.position.set(-4.7,8,4.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{
+  left:-5.8,right:5.8,bottom:-5.8,top:5.8,near:.3,far:24
+});
+sun.shadow.normalBias=.015;
+sun.shadow.bias=-.00025;
+scene.add(sun);
+const fill = new T.DirectionalLight('#d4eafa',.8);
+fill.position.set(4,3,-5);
+scene.add(fill);
+
+// 所有贴图都在内存中绘制；随机数固定，复位时保留同一座小庭。
+function paper(w,h,paint){
+  const c=document.createElement('canvas');
+  c.width=w;c.height=h;
+  paint(c.getContext('2d'),w,h);
+  const tex=new T.CanvasTexture(c);
+  tex.colorSpace=T.SRGBColorSpace;
+  tex.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+function grain(ctx,w,h,n,colors,min,max){
+  for(let i=0;i<n;i++){
+    ctx.fillStyle=colors[i%colors.length];
+    const r=range(min,max);
+    ctx.fillRect(random()*w,random()*h,r,range(.6,1.8)*r);
+  }
+}
+function mineral(base){
+  return paper(256,256,(c,w,h)=>{
+    c.fillStyle=base;c.fillRect(0,0,w,h);
+    grain(c,w,h,6000,['#69674620','#fff9dc39','#6e675617'],.5,2.2);
+    for(let i=0;i<18;i++){
+      let x=range(0,w),y=range(0,h);
+      const g=c.createRadialGradient(x,y,0,x,y,40);
+      g.addColorStop(0,'#fff9dc23');g.addColorStop(1,'#fff9dc00');
+      c.fillStyle=g;c.fillRect(x-40,y-40,80,80);
+    }
+  });
+}
+const woodMap=paper(512,128,(c,w,h)=>{
+  c.fillStyle='#b18560';c.fillRect(0,0,w,h);
+  for(let i=0;i<185;i++){
+    const y=random()*h,a=range(.6,3),ph=range(0,TAU);
+    c.strokeStyle=i%3?'#66462d29':'#ffe2aa50';
+    c.lineWidth=range(.4,1.5);
+    c.beginPath();
+    for(let x=0;x<=w;x+=4){
+      const yy=y+a*Math.sin(x*.028+ph)+Math.sin(x*.011+ph)*2;
+      if(!x)c.moveTo(x,yy);else c.lineTo(x,yy);
+    }
+    c.stroke();
+  }
+  for(let i=0;i<4;i++){
+    c.beginPath();c.ellipse(153,59,8+i*5,1+i*1.15,.05,0,TAU);
+    c.strokeStyle='#74472a42';c.stroke();
+  }
+});
+woodMap.wrapS=woodMap.wrapT=T.RepeatWrapping;
+const sandMap=paper(384,768,(c,w,h)=>{
+  c.fillStyle='#e9e2cd';c.fillRect(0,0,w,h);
+  for(let k=-2;k<24;k++){
+    for(let j=0;j<2;j++){
+      c.beginPath();
+      for(let y=0;y<=h;y+=4){
+        const x=k*20+j*4+13*Math.sin(y*.009)+28*Math.exp(-((y-230)**2)/12000);
+        if(!y)c.moveTo(x,y);else c.lineTo(x,y);
+      }
+      c.lineWidth=j?2.7:4.5;
+      c.strokeStyle=j?'#f9f3df':'#c8c1ab';
+      c.stroke();
+    }
+  }
+  grain(c,w,h,19000,['#a99f8530','#fffce675'],.5,1.8);
+});
+const clothMap=paper(320,512,(c,w,h)=>{
+  c.fillStyle='#e9dec5';c.fillRect(0,0,w,h);
+  for(const x of [19,26,w-27,w-20]){
+    c.fillStyle='#8b9f94';c.fillRect(x,0,3,h);
+  }
+  for(const y of [18,28,35,h-40,h-30,h-18]){
+    c.fillStyle='#64948d';c.fillRect(0,y,w,y%2?5:3);
+  }
+  for(let x=0;x<w;x+=3){
+    c.strokeStyle='#fffaf34b';c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();
+  }
+  for(let y=0;y<h;y+=3){
+    c.fillStyle='#71664922';c.fillRect(0,y,w,1);
+  }
+  for(let i=0;i<180;i++){
+    const x=w-32+range(-32,32),y=24+range(-24,32);
+    if((x-w+32)**2+(y-24)**2>1000)continue;
+    c.fillStyle=i%3?'#906d493f':'#795d4245';
+    c.beginPath();c.arc(x,y,range(.7,5),0,TAU);c.fill();
+  }
+});
+const aoTex=paper(128,128,(c,w,h)=>{
+  const g=c.createRadialGradient(64,64,4,64,64,64);
+  g.addColorStop(0,'rgba(63,48,31,.59)');
+  g.addColorStop(.47,'rgba(67,56,40,.29)');
+  g.addColorStop(1,'rgba(72,63,44,0)');
+  c.fillStyle=g;c.fillRect(0,0,w,h);
+});
+function shadow(p,x,y,z,w,d,opacity=.7){
+  const m=mesh(p,new T.PlaneGeometry(w,d),
+    new T.MeshBasicMaterial({
+      map:aoTex,transparent:true,opacity,depthWrite:false,
+      polygonOffset:true,polygonOffsetFactor:-1
+    }),x,y,z);
+  m.rotation.x=-Math.PI/2;
+  m.castShadow=m.receiveShadow=false;
+  return m;
+}
+
+// 倒角块的输入尺寸为最终外包尺寸，宽度沿 X、深度沿 Z。
+function softGeo(w,h,d,r=.1,b=.035){
+  b=Math.min(b,h*.39,w*.1,d*.1);
+  const a=w/2-b,e=d/2-b;
+  r=Math.min(r,a*.99,e*.99);
+  const s=new T.Shape();
+  s.moveTo(-a+r,-e);
+  s.lineTo(a-r,-e);s.quadraticCurveTo(a,-e,a,-e+r);
+  s.lineTo(a,e-r);s.quadraticCurveTo(a,e,a-r,e);
+  s.lineTo(-a+r,e);s.quadraticCurveTo(-a,e,-a,e-r);
+  s.lineTo(-a,-e+r);s.quadraticCurveTo(-a,-e,-a+r,-e);
+  const g=new T.ExtrudeGeometry(s,{
+    depth:h-2*b,bevelEnabled:true,bevelSegments:4,
+    bevelThickness:b,bevelSize:b,curveSegments:8
+  });
+  g.center();g.rotateX(-Math.PI/2);
+  return g;
+}
+function slab(p,w,h,d,r,mat,x,y,z,b=.035){
+  return mesh(p,softGeo(w,h,d,r,b),mat,x,y,z);
+}
+const sphere=new T.SphereGeometry(1,32,22);
+function bean(p,x,y,z,a,b,c,mat){
+  const m=mesh(p,sphere,mat,x,y,z);
+  m.scale.set(a,b,c);
+  return m;
+}
+function spline(pts){
+  return new T.CatmullRomCurve3(pts.map(q=>vec(...q)));
+}
+function tube(p,pts,r,mat,sides=12){
+  return mesh(p,new T.TubeGeometry(spline(pts),24,r,sides,false),mat);
+}
+function turned(p,profile,mat,x,y,z){
+  const g=new T.LatheGeometry(profile.map(q=>new T.Vector2(...q)),96);
+  g.center();
+  return mesh(p,g,mat,x,y,z);
+}
+function ring(p,x,y,z,r,thick,mat){
+  const m=mesh(p,new T.TorusGeometry(r,thick,10,96),mat,x,y,z);
+  m.rotation.x=Math.PI/2;
+  return m;
+}
+
+const root=group(scene);
+const soil=standard('#ffffff',.97,{map:mineral('#a49676')});
+const stone=standard('#ffffff',.86,{map:mineral('#bbb7a0')});
+const slate=standard('#ffffff',.8,{map:mineral('#878f80')});
+const bank=standard('#ffffff',.9,{map:mineral('#c5bda7')});
+const wood=standard('#ffffff',.69,{map:woodMap});
+const darkWood=standard('#997b66',.72,{map:woodMap});
+const worn=glaze('#d7b78a',.41,.43);
+const glazeMat=glaze('#93c6b5',.8,.23);
+const rimMat=glaze('#ebecd6',.66,.26);
+const ink=glaze('#537f77',.48,.31);
+const water=glaze('#d4f4ea',.86,.085,{
+  transmission:.88,ior:1.333,thickness:.19,envMapIntensity:1.25
+});
+const moss=standard('#9ba66d',.92);
+const leaf=glaze('#829d6a',.24,.51);
+
+// 桌面上的土样切片，露出一条细窄木胎。
+const floor=mesh(scene,new T.PlaneGeometry(220,220),
+  standard('#deded0',.99),0,-.59,0);
+floor.rotation.x=-Math.PI/2;
+slab(root,7.5,.19,4.9,.47,darkWood,0,-.485,0,.05);
+slab(root,7.46,.45,4.86,.44,soil,0,-.215,0,.085);
+shadow(scene,0,-.579,0,8.9,6.1,.9);
+
+// 白砂畦独占左侧，UV 按实际平面位置映射，避免挤出面纹理重复。
+const sand=slab(root,1.73,.10,4.15,.32,
+  standard('#ffffff',.97,{map:sandMap,bumpMap:sandMap,bumpScale:.035}),
+  -2.54,.048,.03,.031);
+{
+  const g=sand.geometry,uv=g.attributes.uv,pos=g.attributes.position;
+  for(let i=0;i<pos.count;i++)
+    uv.setXY(i,pos.getX(i)/1.73+.5,pos.getZ(i)/4.15+.5);
+  uv.needsUpdate=true;
+}
+const steps=group(root);
+for(let i=0;i<5;i++){
+  const x=-.88+.18*i+.1*Math.sin(i),z=1.96-i*.53;
+  const h=.14+.043*i;
+  shadow(steps,x,.018,z,1.54,.77);
+  const m=slab(steps,1.24+.06*Math.sin(i),h,.46,.18,
+    i%2?bank:stone,x,.009+h/2,z,.06);
+  m.rotation.y=.075*Math.sin(i*1.9)-.07;
+}
+
+// 台体左后、排水右前，盆嘴完全越过台面边缘。
+const station=group(root,0,0,-.91);
+shadow(station,.34,.018,0,4.05,2.24);
+for(const x of [-.95,1.57]){
+  slab(station,.44,.67,1.30,.11,slate,x,.338,0,.077);
+  slab(station,.55,.12,1.41,.13,stone,x,.075,0);
+}
+slab(station,3.52,.22,1.68,.22,bank,.32,.755,0,.072);
+slab(station,3.44,.065,1.59,.20,stone,.32,.875,0,.024);
+const top=.9075;
+
+// 碎石槽沿 +X 下降，出口止于沙盘右侧土层。
+const gutter=group(root,2.49,.146,-.91);
+gutter.rotation.z=-.065;
+const troughMat=standard('#75867c',.7);
+slab(gutter,2.14,.12,.70,.13,troughMat,0,0,0,.035);
+for(const s of [-1,1])
+  slab(gutter,2.15,.20,.115,.055,slate,0,.084,s*.331,.04);
+const gravelColors=['#8a988e','#b8b7a1','#788880','#b0a893','#909f96'];
+const gravels=gravelColors.map(c=>standard(c,.68));
+for(let i=0;i<25;i++){
+  const t=i/24;
+  const z=(i%2?1:-1)*range(.13,.246);
+  const m=bean(gutter,lerp(-.98,.99,t),.091,z,
+    range(.068,.114),range(.035,.064),range(.057,.087),
+    gravels[i%gravels.length]);
+  m.rotation.y=range(-1,1);
+}
+bean(gutter,.05,.068,0,1.01,.022,.218,water);
+const wet=standard('#786e57',.49);
+bean(root,3.48,.023,-.91,.21,.026,.32,wet);
+
+// 小叶形承水片：中间凹下，两缘卷起，末端低向碎石。
+function surface(p,nu,nv,fn,mat){
+  const pos=[],uv=[],idx=[];
+  for(let j=0;j<=nv;j++){
+    for(let i=0;i<=nu;i++){
+      const u=i/nu,v=j/nv;
+      pos.push(...fn(u,v));uv.push(u,v);
+      if(i<nu&&j<nv){
+        const a=j*(nu+1)+i,b=a+nu+1;
+        idx.push(a,b,a+1,b,b+1,a+1);
+      }
+    }
+  }
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  g.setIndex(idx);g.computeVertexNormals();
+  return mesh(p,g,mat);
+}
+const copper=glaze('#978b6b',.32,.43,{
+  metalness:.46,side:T.DoubleSide
+});
+surface(station,28,10,(u,v)=>{
+  const s=v*2-1;
+  return [
+    1.91+u*.84,
+    .69-.31*u+.073*s*s,
+    s*(.13+.12*Math.sin(Math.PI*u))
+  ];
+},copper);
+tube(station,[[1.94,.58,.10],[2.14,.55,.10],[2.34,.49,.10]],.055,darkWood);
+
+// 瓷盆使用闭合壁截面；靠近正 X 的一小段唇沿延长为流嘴。
+const basin=group(station,1.19,top-.014,0);
+shadow(station,1.19,top+.002,0,1.36,1.23);
+turned(basin,[[.01,0],[.39,0],[.44,.018],[.45,.062],[.4,.080],[.01,.08]],
+  ink,0,.04,0);
+const profile=[
+  [.34,.056],[.43,.065],[.53,.090],[.64,.145],
+  [.74,.228],[.802,.324],[.824,.385],[.837,.414],
+  [.835,.431],[.824,.44],[.806,.433],[.795,.402],
+  [.772,.353],[.706,.268],[.617,.198],[.51,.153],
+  [.36,.133],[.17,.128],[.001,.128]
+];
+function lip(theta){
+  return Math.exp(-Math.pow(Math.sin(theta/2)/.113,2));
+}
+function bowlPoint(r,y,a){
+  const q=clamp((y-.24)/.174,0,1);
+  const nose=lip(a)*q*q;
+  return [
+    r*Math.cos(a)+.317*nose,
+    y-.068*nose,
+    r*Math.sin(a)
+  ];
+}
+const shell=surface(basin,160,profile.length-1,(u,v)=>{
+  const [r,y]=profile[Math.round(v*(profile.length-1))];
+  return bowlPoint(r,y,-TAU*u);
+},glazeMat);
+shell.material.side=T.DoubleSide;
+function bowlBand(r,y,thickness,mat){
+  const pts=[];
+  for(let i=0;i<161;i++)pts.push(vec(...bowlPoint(r,y,TAU*i/160)));
+  const path=new T.CatmullRomCurve3(pts.slice(0,-1),true);
+  return mesh(basin,new T.TubeGeometry(path,160,thickness,8,true),mat);
+}
+bowlBand(.833,.421,.012,rimMat);
+bowlBand(.796,.318,.009,ink);
+bowlBand(.781,.293,.0048,rimMat);
+
+// 青花短笔如庭中草叶，留出大块素釉。
+for(let i=0;i<11;i++){
+  const a=.51+i*.50;
+  const pts=[[.679,.175,a],[.70,.192,a+.021],[.721,.213,a+.037]];
+  tube(basin,pts.map(([r,y,t])=>bowlPoint(r+.006,y,t)),.009,ink,6);
+}
+const pool=turned(basin,[
+  [.001,0],[.746,0],[.782,.020],[.784,.030],[.773,.036],[.001,.034]
+],water,0,.359,0);
+const rippleMat=glaze('#badbd2',.62,.18);
+const poolRing=ring(basin,.33,.379,.045,.19,.004,rippleMat);
+poolRing.scale.y=.86;
+
+// 主水线和贴壁珠滴是两条独立路径，共用承水片及排水槽。
+const streamPts=[
+  [1.955,1.267,0],[2.17,1.264,0],[2.326,1.247,0],
+  [2.378,1.122,0],[2.391,.92,0],[2.40,.685,0],[2.406,.525,0]
+];
+const stream=tube(station,streamPts,.030,water,14);
+tube(station,[[2.40,.526,0],[2.52,.475,.009],[2.72,.398,0],
+  [2.77,.357,.003],[2.786,.219,0]],.022,water);
+const beadPath=spline([
+  [2.311,1.263,.046],[2.266,1.232,.065],[2.144,1.210,.072],
+  [2.051,1.143,.080],[2.061,.997,.079],[2.074,.776,.079],[2.083,.64,.079]
+]);
+const drops=[];
+for(let i=0;i<3;i++)
+  drops.push(bean(station,0,0,0,.027,.043,.027,water));
+const impact=ring(gutter,.294,.099,0,.095,.006,rippleMat);
+
+// 木叉架及其穿杆。右叉尾的磨亮处是木头本身，不是金属端帽。
+const rack=group(station,-.67,top-.018,-.27);
+for(const x of [-.57,.57]){
+  slab(rack,.38,.095,.43,.09,darkWood,x,.047,0);
+  tube(rack,[[x,0,0],[x-.014,.31,0],[x+.018,.67,-.012],
+    [x,.91,0],[x-.035,1.07,-.096]],.061,wood);
+  tube(rack,[[x+.009,.76,-.008],[x+.021,.88,.012],
+    [x+.037,1.00,.088],[x+.052,1.09,.105]],.045,wood);
+}
+tube(rack,[[-.69,1.006,.006],[-.40,.993,.012],
+  [.14,.99,.014],[.57,1.003,.014],[.81,1.015,.012]],.057,wood);
+tube(rack,[[.62,1.006,.014],[.69,1.011,.013],[.78,1.015,.012]],
+  .058,worn);
+bean(rack,.81,1.015,.012,.053,.057,.056,worn);
+
+// 一整幅布绕过横杆，不用两个相交薄盒模拟搭巾。
+const cloth=standard('#ffffff',.98,{
+  map:clothMap,side:T.DoubleSide,bumpMap:clothMap,bumpScale:.009
+});
+surface(rack,36,60,(u,v)=>{
+  const x=(u-.5)*.74-.055;
+  const fold=.018*Math.sin(u*TAU*2.25)+.009*Math.sin(u*TAU*4+.4);
+  let y,z;
+  if(v<.43){
+    const f=v/.43;
+    y=.47+.54*f;
+    z=-.069-.080*(1-f)**2;
+  }else if(v<.56){
+    const a=(v-.43)/.13*Math.PI;
+    y=1.01+.069*Math.sin(a);
+    z=-.069*Math.cos(a);
+  }else{
+    const f=(v-.56)/.44;
+    y=1.01-(.72+.072*u)*f;
+    z=.069+.089*f*f+.025*Math.sin(f*Math.PI);
+  }
+  const free=Math.min(1,Math.abs(v-.5)*3);
+  return [x+.018*Math.sin(v*4),y+.014*Math.sin(u*8)*free,
+    z+fold*(.5+free)];
+},cloth);
+
+// 空竹瓢横搁在台面前缘，柄朝左。碗内颜色浅于烤色的外皮。
+const dipper=group(station,-.51,top+.01,.51);
+dipper.rotation.y=.14;
+dipper.rotation.z=.028;
+const bamboo=glaze('#caa46a',.29,.54);
+const bambooInner=standard('#e4c58c',.58);
+const scoop=turned(dipper,[
+  [.012,0],[.11,.013],[.177,.064],[.205,.132],[.204,.173],
+  [.191,.18],[.181,.168],[.166,.106],[.118,.055],[.012,.036]
+],bamboo,.49,.089,0);
+scoop.scale.z=.91;
+bean(dipper,.49,.041,0,.114,.011,.1,bambooInner);
+tube(dipper,[[.329,.122,0],[.15,.117,0],[-.18,.097,.012],
+  [-.48,.075,.016],[-.68,.064,.022]],.042,bamboo);
+tube(dipper,[[-.57,.071,.019],[-.48,.077,.016],[-.38,.085,.015]],
+  .0435,worn);
+bean(dipper,-.679,.065,.022,.043,.043,.043,bamboo);
+
+// 雨蛙：眼峰、侧纹、指垫共同勾出树蛙轮廓。
+const frogBase=group(root,.87,.029,1.01);
+const perch=bean(frogBase,0,.07,0,.60,.119,.435,slate);
+perch.rotation.y=-.24;
+shadow(root,.87,.018,1.01,1.42,1.12);
+shadow(frogBase,0,.18,.01,.94,.68,.8);
+const frog=group(frogBase,0,.174,0);
+frog.rotation.y=.31;
+const skin=glaze('#9eb969',.40,.40);
+const belly=glaze('#e4dfaf',.30,.45);
+const sideStripe=glaze('#697950',.35,.40);
+const iris=glaze('#c3aa69',.64,.24);
+const pupil=glaze('#363e30',.82,.17);
+const gleam=new T.MeshBasicMaterial({color:'#fff8dc'});
+const blush=glaze('#cca485',.30,.48);
+bean(frog,0,.223,-.026,.338,.245,.304,skin);
+bean(frog,0,.181,.154,.261,.168,.169,belly);
+bean(frog,0,.410,.071,.382,.223,.306,skin);
+const throat=bean(frog,0,.306,.235,.286,.106,.146,belly);
+for(const s of [-1,1]){
+  const haunch=bean(frog,s*.284,.132,-.082,.187,.148,.207,skin);
+  haunch.rotation.z=s*.26;
+  bean(frog,s*.294,.046,.071,.132,.051,.160,skin);
+  tube(frog,[[s*.238,.302,.12],[s*.278,.233,.164],
+    [s*.259,.125,.203],[s*.23,.052,.234]],.047,skin);
+  for(let j=0;j<3;j++){
+    const x=s*(.218+j*.033);
+    const z=.30+(j===1?.031:0);
+    tube(frog,[[s*.23,.052,.23],[x,.036,.263],[x+s*.010,.029,z]],
+      .016,skin,8);
+    bean(frog,x+s*.01,.03,z,.026,.017,.027,skin);
+  }
+  bean(frog,s*.225,.545,.114,.143,.157,.136,skin);
+  bean(frog,s*.229,.568,.215,.100,.108,.068,sideStripe);
+  bean(frog,s*.23,.576,.249,.083,.086,.048,iris);
+  bean(frog,s*.233,.582,.283,.059,.055,.023,pupil);
+  bean(frog,s*.233-.017,.606,.303,.017,.017,.007,gleam);
+  bean(frog,s*.285,.407,.254,.056,.028,.024,blush);
+  bean(frog,s*.076,.462,.357,.012,.010,.009,sideStripe);
+  tube(frog,[[s*.328,.471,.17],[s*.356,.451,.095],
+    [s*.36,.425,.018],[s*.336,.394,-.076]],.018,sideStripe,8);
+}
+tube(frog,[[-.182,.364,.317],[-.091,.352,.35],[0,.347,.362],
+  [.091,.352,.35],[.182,.364,.317]],.008,sideStripe,8);
+
+// 少量聚簇苔和幼叶收住砂畦两头，保留中段耙纹。
+const plants=[];
+function tuft(x,z,size){
+  const p=group(root,x,.016,z);
+  bean(p,0,.045*size,0,.26*size,.11*size,.18*size,moss);
+  const sprout=group(p,0,.07*size,0);
+  for(let j=0;j<4;j++){
+    const a=j*2.05+.37;
+    const l=bean(sprout,.069*Math.cos(a)*size,.103*size,
+      .069*Math.sin(a)*size,.051*size,.149*size,.029*size,leaf);
+    l.rotation.order='YXZ';l.rotation.y=-a;l.rotation.z=-.57;
+  }
+  plants.push(sprout);
+}
+tuft(-1.56,-1.81,1.02);
+tuft(-1.84,-1.93,.75);
+tuft(-3.28,1.89,.84);
+tuft(3.08,-1.75,.72);
+tuft(1.87,1.54,.61);
+
+// 低畸变镜头；轻微垂直移轴留出底边，不靠大广角容纳横向底座。
+const target=vec(0,.38,0);
+const bounds=new T.Box3().setFromObject(root);
+const center=bounds.getCenter(vec());
+const corners=[];
+for(const x of [bounds.min.x,bounds.max.x])
+  for(const y of [bounds.min.y,bounds.max.y])
+    for(const z of [bounds.min.z,bounds.max.z])
+      corners.push(vec(x,y,z));
+const initial={yaw:.44,pitch:.56,zoom:1};
+let yaw=initial.yaw,pitch=initial.pitch,zoom=1;
+let wantYaw=yaw,wantPitch=pitch,wantZoom=1,fit=12;
+function resize(){
+  const w=innerWidth,h=innerHeight;
+  renderer.setSize(w,h,false);
+  camera.aspect=w/h;
+  camera.setViewOffset(w,h,0,-.012*h,w,h);
+  camera.updateProjectionMatrix();
+  const {yaw:a,pitch:b}=initial;
+  const dir=vec(Math.sin(a)*Math.cos(b),Math.sin(b),Math.cos(a)*Math.cos(b));
+  const right=vec(Math.cos(a),0,-Math.sin(a));
+  const up=dir.clone().cross(right);
+  const tan=Math.tan(Math.PI/12);
+  fit=0;
+  target.x=center.x;target.z=center.z;
+  for(const v of corners){
+    const offset=v.clone().sub(target);
+    const depth=offset.dot(dir);
+    fit=Math.max(fit,depth+Math.abs(offset.dot(right))/(tan*camera.aspect),
+      depth+Math.abs(offset.dot(up))/tan);
+  }
+  fit*=1.075;
+}
+addEventListener('resize',resize);
+resize();
+
+// 不依赖控制插件。双指中点控制旋转，指距比例控制推拉。
+const fingers=new Map();
+function span(){
+  const a=[...fingers.values()];
+  return a.length<2?0:Math.hypot(a[1].x-a[0].x,a[1].y-a[0].y);
+}
+cv.addEventListener('pointerdown',e=>{
+  if(e.button!==0)return;
+  cv.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+});
+cv.addEventListener('pointermove',e=>{
+  const last=fingers.get(e.pointerId);
+  if(!last)return;
+  const prevSpan=span(),dx=e.clientX-last.x,dy=e.clientY-last.y;
+  fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(fingers.size===1){
+    wantYaw-=dx*.006;
+    wantPitch=clamp(wantPitch+dy*.004,.20,1.13);
+  }else if(prevSpan>1&&span()>1){
+    wantZoom=clamp(wantZoom*prevSpan/span(),.65,1.44);
+    wantYaw-=dx*.0015;
+  }
+});
+function release(e){fingers.delete(e.pointerId)}
+cv.addEventListener('pointerup',release);
+cv.addEventListener('pointercancel',release);
+cv.addEventListener('lostpointercapture',release);
+cv.addEventListener('wheel',e=>{
+  e.preventDefault();
+  wantZoom=clamp(wantZoom*Math.exp(clamp(e.deltaY,-150,150)*.0014),.65,1.44);
+},{passive:false});
+cv.addEventListener('dblclick',()=>{
+  wantYaw=yaw+Math.atan2(Math.sin(initial.yaw-yaw),Math.cos(initial.yaw-yaw));
+  wantPitch=initial.pitch;
+  wantZoom=1;
+});
+
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let previous=performance.now(),t=0;
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt=Math.min((now-previous)*.001,.05);
+  previous=now;
+  if(document.hidden)return;
+  t+=dt*(reduced?.18:1);
+  const damp=1-Math.pow(.93,dt*60);
+  yaw+= (wantYaw-yaw)*damp;
+  pitch+=(wantPitch-pitch)*damp;
+  zoom+=(wantZoom-zoom)*damp;
+  const d=fit*zoom;
+  camera.position.set(
+    target.x+d*Math.sin(yaw)*Math.cos(pitch),
+    target.y+d*Math.sin(pitch),
+    target.z+d*Math.cos(yaw)*Math.cos(pitch)
+  );
+  camera.lookAt(target);
+
+  const breath=1+.027*Math.sin(t*2.28)+.005*Math.sin(t*4.56);
+  const lateral=1/Math.sqrt(breath);
+  frog.scale.set(lateral,breath,lateral);
+  const gulp=1+.047*Math.sin(t*2.28-.63);
+  throat.scale.set(.286/Math.sqrt(gulp),.106*gulp,.146/Math.sqrt(gulp));
+  for(let i=0;i<drops.length;i++){
+    const u=(t*.31+i/3)%1;
+    const k=u<.56?.7+.45*u:1+.48*u*u;
+    const fade=Math.min(1,u*17,(1-u)*18);
+    const m=drops[i];
+    m.position.copy(beadPath.getPointAt(.20*u+.80*u*u));
+    m.scale.set(.032/Math.sqrt(k),.041*k,.032/Math.sqrt(k))
+      .multiplyScalar(fade);
+  }
+  const wave=(t*.63)%1;
+  impact.scale.setScalar(.44+wave*.84);
+  impact.position.y=.093+.006*Math.sin(wave*Math.PI);
+  poolRing.scale.set(1+.09*Math.sin(t*2),.86+.06*Math.sin(t*2),1);
+  for(let i=0;i<plants.length;i++)
+    plants[i].rotation.z=.029*Math.sin(t*1.37+i*1.91);
+  renderer.render(scene,camera);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

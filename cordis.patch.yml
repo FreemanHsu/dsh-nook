@@ -1,0 +1,23 @@
+# Bundle layer for dsh-nook.
+#
+# The row loads the package's Host half, which serves the vendored scene pages
+# on /nook-scenes. The `dsh.client` declaration in package.json loads
+# ./client as the browser half, which paints the diorama behind the
+# conversation and registers the picker in the composer tool row.
+#
+# Config keys (all optional, read once when the Host half activates):
+#   enabled        true       paint the background by default
+#   scene          random     "random" or one id from scenes/catalog.json
+#   opacity        1          diorama presence in the corner, 0.35 .. 1
+#   rotateSeconds  0          pick a new random scene every N seconds, 0 disables
+#
+# A choice made in the in-app picker is stored in this browser and takes
+# precedence over these defaults.
+- insert:
+    - id: nook
+      name: dsh-nook
+      config:
+        enabled: true
+        scene: random
+        opacity: 1
+        rotateSeconds: 0

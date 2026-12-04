@@ -1,0 +1,1256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#dbe5dd">
+<title>溪桥晨邮</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+  body {
+    background: radial-gradient(ellipse at 48% 28%, #faf1dd 0%, #e5ebdc 48%, #b9ccc7 100%);
+    font-family: system-ui, sans-serif;
+  }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  button {
+    position: fixed; top: max(16px, env(safe-area-inset-top)); right: 17px;
+    width: 40px; height: 40px; border-radius: 50%;
+    border: 1px solid #ffffffa0; background: #f9f7e9b0; color: #48554b;
+    font-size: 21px; cursor: pointer;
+  }
+  button:hover { background: #fff9e9; }
+  button:focus-visible { outline: 2px solid #526f63; outline-offset: 3px; }
+  footer {
+    position: fixed; bottom: max(15px, env(safe-area-inset-bottom)); left: 19px;
+    color: #43584d; font-size: 12px; letter-spacing: .24em; pointer-events: none;
+  }
+  #notice { margin: auto; padding: 1.2rem; max-width: 27rem; color: #48554b; }
+</style>
+</head>
+<body>
+<button id="reset" type="button" aria-label="复位视角" title="复位视角">↺</button>
+<footer>溪桥晨邮</footer>
+<p id="notice" hidden>无法启动 3D 场景。请检查网络连接，并确认浏览器已启用 WebGL。</p>
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+import('./three.module.min.js')
+  .then(start)
+  .catch(error => {
+    console.error(error);
+    document.querySelector('#notice').hidden = false;
+    document.querySelector('#reset').hidden = true;
+  });
+
+function start(T) {
+  const PI = Math.PI;
+  const TAU = PI * 2;
+  const clamp = T.MathUtils.clamp;
+  const mix = T.MathUtils.lerp;
+  const smooth = x => {
+    x = clamp(x, 0, 1);
+    return x * x * (3 - 2 * x);
+  };
+  const smoother = x => {
+    x = clamp(x, 0, 1);
+    return x * x * x * (x * (x * 6 - 15) + 10);
+  };
+  const mod = (a, b) => ((a % b) + b) % b;
+  const V = (x, y, z) => new T.Vector3(x, y, z);
+  const rnd = (a, b) => mix(a, b, random());
+  let seed = 29173;
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  const choose = a => a[Math.floor(random() * a.length)];
+  const scene = new T.Scene();
+  const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.7));
+  renderer.outputColorSpace = T.SRGBColorSpace;
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  document.body.prepend(renderer.domElement);
+  renderer.domElement.setAttribute('aria-label', '可旋转的溪桥晨邮三维微缩沙盘');
+
+  // 内存柔光棚：低亮度底色提供反射填充，亮灯板专门描画釉边。
+  const studio = new T.Scene();
+  studio.background = new T.Color('#abbab7').multiplyScalar(.38);
+  function softbox(color, power, w, h, x, y, z) {
+    const mat = new T.MeshBasicMaterial({
+      color: new T.Color(color).multiplyScalar(power), side: T.DoubleSide
+    });
+    const panel = new T.Mesh(new T.PlaneGeometry(w, h), mat);
+    panel.position.set(x, y, z);
+    panel.lookAt(0, 0, 0);
+    studio.add(panel);
+  }
+  softbox('#fff0d9', 3.0, 11, 7, -5, 11, 6);
+  softbox('#d5f2fa', 1.8, 7, 10, 9, 5, -5);
+  softbox('#f9d0be', 1.04, 6, 5, -7, 2, -7);
+  const pmrem = new T.PMREMGenerator(renderer);
+  const reflection = pmrem.fromScene(studio, .055, .1, 40);
+  scene.environment = reflection.texture;
+  pmrem.dispose();
+  studio.traverse(o => {
+    if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); }
+  });
+
+  scene.add(new T.HemisphereLight('#fff4e3', '#92a9a5', 1.30));
+  const sun = new T.DirectionalLight('#ffe6c2', 2.45);
+  sun.position.set(-7, 12, 7);
+  sun.target.position.set(0, 1, 0);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, {
+    left: -10, right: 10, top: 8, bottom: -8, near: .5, far: 29
+  });
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.normalBias = .025;
+  sun.shadow.bias = -.00025;
+  scene.add(sun, sun.target);
+  const rim = new T.DirectionalLight('#c5e6eb', .95);
+  rim.position.set(5, 6, -8);
+  scene.add(rim);
+  const bounce = new T.DirectionalLight('#f8e0c5', .22);
+  bounce.position.set(0, -5, 5);
+  scene.add(bounce);
+
+  // 五张内生纹理：石粉、木纹、溪纹、接触影、雾。
+  function canvasMap(w, h, paint, color = true) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    paint(c.getContext('2d'), w, h);
+    const tex = new T.CanvasTexture(c);
+    if (color) tex.colorSpace = T.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    return tex;
+  }
+  const mineral = canvasMap(256, 256, (c, w, h) => {
+    c.fillStyle = '#efebe2';
+    c.fillRect(0, 0, w, h);
+    for (let i = 0; i < 3400; i++) {
+      const q = Math.floor(rnd(128, 249));
+      c.fillStyle = `rgba(${q},${q},${q},${rnd(.035,.19)})`;
+      c.beginPath();
+      c.ellipse(rnd(0,w), rnd(0,h), rnd(.25,4), rnd(.25,2), rnd(0,PI), 0, TAU);
+      c.fill();
+    }
+  });
+  const woodMap = canvasMap(256, 256, (c, w, h) => {
+    c.fillStyle = '#f8ecda';
+    c.fillRect(0, 0, w, h);
+    for (let i = 0; i < 80; i++) {
+      const y = rnd(0,h), wobble = rnd(1,9);
+      c.strokeStyle = `rgba(111,73,50,${rnd(.04,.18)})`;
+      c.lineWidth = rnd(.3,2.4);
+      c.beginPath();
+      c.moveTo(0,y);
+      c.bezierCurveTo(w*.36,y-wobble,w*.62,y+wobble,w,y-rnd(-2,2));
+      c.stroke();
+    }
+    for (let i = 0; i < 4; i++) {
+      const x = rnd(20,w-20), y = rnd(20,h-20);
+      c.strokeStyle = '#936d4c30';
+      for (let j = 1; j < 5; j++) {
+        c.beginPath();
+        c.ellipse(x,y,j*4,j*1.3,0,0,TAU);
+        c.stroke();
+      }
+    }
+  });
+  const current = canvasMap(256, 256, (c, w, h) => {
+    c.fillStyle = '#d4eee4';
+    c.fillRect(0, 0, w, h);
+    for (let i = 0; i < 55; i++) {
+      const x = rnd(0,w), y = rnd(0,h), l = rnd(12,56);
+      c.lineWidth = rnd(.5,2);
+      c.strokeStyle = i % 3 ? '#fcfff54d' : '#54978a31';
+      for (const dx of [-w,0,w]) for (const dy of [-h,0,h]) {
+        c.beginPath();
+        c.moveTo(x+dx,y+dy);
+        c.bezierCurveTo(x+l*.3+dx,y-3+dy,x+l*.65+dx,y+3+dy,x+l+dx,y+dy);
+        c.stroke();
+      }
+    }
+  });
+  current.wrapS = current.wrapT = T.RepeatWrapping;
+  current.repeat.set(2, 3.5);
+  const contact = canvasMap(128, 128, (c, w, h) => {
+    const g = c.createRadialGradient(64,64,4,64,64,63);
+    g.addColorStop(0,'rgba(40,48,38,.64)');
+    g.addColorStop(.45,'rgba(54,62,48,.30)');
+    g.addColorStop(1,'rgba(73,85,69,0)');
+    c.fillStyle = g;
+    c.fillRect(0,0,w,h);
+  });
+  const vapor = canvasMap(128, 128, (c, w, h) => {
+    for (const [x,y,r,a] of [[51,64,43,.32],[79,56,38,.28],[69,77,36,.22]]) {
+      const g = c.createRadialGradient(x,y,0,x,y,r);
+      g.addColorStop(0,`rgba(248,249,228,${a})`);
+      g.addColorStop(1,'rgba(248,249,228,0)');
+      c.fillStyle = g;
+      c.fillRect(0,0,w,h);
+    }
+  });
+
+  const matte = (color, extra = {}) => new T.MeshStandardMaterial({
+    color, roughness: .83, ...extra
+  });
+  const glaze = (color, extra = {}) => new T.MeshPhysicalMaterial({
+    color, roughness: .38, metalness: .025,
+    clearcoat: .48, clearcoatRoughness: .15, ...extra
+  });
+  const stone = ['#ccb998','#dec9a9','#b7ad99','#c2b4a1','#e1ccad']
+    .map(c => matte(c, { map: mineral, roughness: .91 }));
+  const pavers = ['#dbc7ab','#c8bba6','#dfd0b7','#d1bda4']
+    .map(c => matte(c, { map: mineral }));
+  const mortar = matte('#a59e88', { map: mineral });
+  const bankClay = matte('#aaa18b', { map: mineral });
+  const earth = matte('#867f6f', { map: mineral });
+  const soilTrim = matte('#b2ac92', { map: mineral });
+  const grass = matte('#9eae95', { map: mineral, roughness: .94 });
+  const mossMats = ['#738f71','#90a37b','#a2ae83','#769b8c'].map(c => matte(c, { map:mineral }));
+  const wood = matte('#976c4d', { map: woodMap, roughness: .7 });
+  const darkWood = matte('#674c3c', { map: woodMap, roughness: .72 });
+  const oak = matte('#bd936b', { map: woodMap, roughness: .72 });
+  const cream = glaze('#ece0c2');
+  const lime = matte('#e7dac0', { map: mineral });
+  const sage = glaze('#759286');
+  const teal = glaze('#527f79');
+  const red = glaze('#bc6456');
+  const terracotta = ['#ad6654','#bd7560','#c47b65','#af6c60'].map(c => glaze(c));
+  const roofGreen = ['#789488','#64867c','#86a398','#719183'].map(c => glaze(c));
+  const brass = matte('#d4a76a', { roughness: .33, metalness: .74 });
+  const iron = matte('#52615b', { roughness: .37, metalness: .65 });
+  const ropeMat = matte('#947956');
+  const linen = matte('#c3a27b', { map: mineral });
+  const paper = matte('#f2e3c0');
+  const ink = matte('#544c40');
+  const orange = glaze('#dca15f');
+  const white = glaze('#f0e7d4');
+  const sand = matte('#b3b298', { map: mineral });
+  const goldGlow = new T.MeshBasicMaterial({ color: '#ffe0a4' });
+
+  const world = new T.Group();
+  scene.add(world);
+  const balls = new T.SphereGeometry(1, 20, 14);
+  const aoPlane = new T.PlaneGeometry(1, 1);
+  const boxCache = new Map();
+  function group(parent, x=0, y=0, z=0) {
+    const g = new T.Group();
+    g.position.set(x,y,z);
+    parent.add(g);
+    return g;
+  }
+  function mesh(parent, geometry, material, x=0, y=0, z=0, shadows=true) {
+    const m = new T.Mesh(geometry, material);
+    m.position.set(x,y,z);
+    m.castShadow = shadows;
+    m.receiveShadow = true;
+    parent.add(m);
+    return m;
+  }
+  function roundRect(w,h,r) {
+    const s = new T.Shape(), x = -w/2, y = -h/2;
+    s.moveTo(x+r,y);
+    s.lineTo(x+w-r,y);
+    s.quadraticCurveTo(x+w,y,x+w,y+r);
+    s.lineTo(x+w,y+h-r);
+    s.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+    s.lineTo(x+r,y+h);
+    s.quadraticCurveTo(x,y+h,x,y+h-r);
+    s.lineTo(x,y+r);
+    s.quadraticCurveTo(x,y,x+r,y);
+    s.closePath();
+    return s;
+  }
+  function bevel(s, depth, b=.024, segments=3) {
+    const geo = new T.ExtrudeGeometry(s,{
+      depth, steps:1, bevelEnabled:b>0, bevelThickness:b, bevelSize:b,
+      bevelSegments:segments, curveSegments:10
+    });
+    // 保存挤出前的锚点，方便把绝对轮廓装回原位。
+    geo.computeBoundingBox();
+    const anchor = geo.boundingBox.getCenter(V(0,0,0));
+    geo.center();
+    return [geo,anchor];
+  }
+  function slabGeo(w,h,d,r) {
+    const k = [w,h,d,r].map(n => n.toFixed(4)).join('/');
+    if (boxCache.has(k)) return boxCache.get(k);
+    const b = Math.min(r*.42,w*.18,h*.22,d*.22);
+    const wi = w-2*b, hi = h-2*b;
+    const [g] = bevel(roundRect(wi,hi,Math.min(r,wi*.44,hi*.44)),d-2*b,b);
+    // Extrude 的 UV 以轮廓单位输出；板件重新归一化以显示完整程序木纹。
+    const p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv;
+    for (let i=0; i<p.count; i++) {
+      if (Math.abs(n.getY(i)) > .55)
+        u.setXY(i, p.getX(i)/w+.5, p.getZ(i)/d+.5);
+      else if (Math.abs(n.getX(i)) > .55)
+        u.setXY(i, p.getZ(i)/d+.5, p.getY(i)/h+.5);
+      else u.setXY(i, p.getX(i)/w+.5, p.getY(i)/h+.5);
+    }
+    u.needsUpdate = true;
+    boxCache.set(k,g);
+    return g;
+  }
+  function box(parent,x,y,z,w,h,d,mat,r=.04,shadows=true) {
+    return mesh(parent,slabGeo(w,h,d,r),mat,x,y,z,shadows);
+  }
+  function ellipse(parent,x,y,z,sx,sy,sz,mat,shadows=true) {
+    const o = mesh(parent,balls,mat,x,y,z,shadows);
+    o.scale.set(sx,sy,sz);
+    return o;
+  }
+  function fromShape(parent, s, depth, b, z, mat) {
+    const [g,a] = bevel(s, depth, b);
+    return mesh(parent,g,mat,a.x,a.y,z);
+  }
+  function xyShape(points) {
+    const s = new T.Shape();
+    for (let i=0; i<points.length; i++) {
+      const [x,y] = points[i];
+      if (i===0) s.moveTo(x,y); else s.lineTo(x,y);
+    }
+    s.closePath();
+    return s;
+  }
+  function tube(parent, array, rad, material, n=24, sides=8, closed=false) {
+    const points = array.map(p => Array.isArray(p) ? V(...p) : p);
+    const c = new T.CatmullRomCurve3(points,closed,'centripetal');
+    return mesh(parent, new T.TubeGeometry(c,n,rad,sides,closed),material);
+  }
+  function rod(parent,a,b,r,mat) {
+    const p=V(...a), q=V(...b), axis=q.clone().sub(p);
+    const o=mesh(parent,new T.CylinderGeometry(r,r,axis.length(),12),mat);
+    o.position.copy(p).lerp(q,.5);
+    o.quaternion.setFromUnitVectors(V(0,1,0),axis.normalize());
+    return o;
+  }
+  function wheelRing(parent,y,z,r,t,mat,x=0) {
+    const o=mesh(parent,new T.TorusGeometry(r,t,10,40),mat,x,y,z);
+    o.rotation.y=PI/2;
+    return o;
+  }
+  function turned(parent,x,y,z,profile,mat) {
+    const g=new T.LatheGeometry(profile.map(p=>new T.Vector2(...p)),32);
+    g.center();
+    return mesh(parent,g,mat,x,y,z);
+  }
+  function ao(parent,x,y,z,w,d,opacity=.62) {
+    const m = new T.MeshBasicMaterial({
+      map:contact, transparent:true, depthWrite:false, opacity,
+      polygonOffset:true, polygonOffsetFactor:-2, toneMapped:false
+    });
+    const o = new T.Mesh(aoPlane,m);
+    o.rotation.x=-PI/2;
+    o.position.set(x,y+.005,z);
+    o.scale.set(w,d,1);
+    parent.add(o);
+    return o;
+  }
+
+  function label(parent,x,y,z,w,h,title,sub='',background='#ebe0bf',letters='#534739') {
+    box(parent,x,y,z-.018,w+.035,h+.025,.06,darkWood,.032);
+    const tex=canvasMap(512,192,(c,cw,ch)=>{
+      c.fillStyle=background;
+      c.fillRect(0,0,cw,ch);
+      c.strokeStyle=letters+'83';
+      c.lineWidth=3;
+      c.strokeRect(10,10,cw-20,ch-20);
+      c.textAlign='center';
+      c.textBaseline='middle';
+      c.fillStyle=letters;
+      c.font=`bold ${sub?76:86}px "Noto Sans SC","Microsoft YaHei",sans-serif`;
+      c.fillText(title,cw/2,sub?76:98,cw-39);
+      if (sub) {
+        c.font='bold 31px system-ui,sans-serif';
+        c.fillText(sub,cw/2,145,cw-50);
+      }
+    });
+    const face=mesh(parent,new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({
+      map:tex, toneMapped:false
+    }),x,y,z+.015,false);
+    return face;
+  }
+
+  // 河从 -Z 流向 +Z。两岸、桥板与吊篮停层共用同一套标高。
+  const leftEdge=-3.24, rightEdge=3.24;
+  const lowerY=.40, leftY=2.03, rightY=2.57, waterY=.155;
+  const bridgeHalf=1.04;
+  const deckY=x=>mix(leftY,rightY,clamp((x-leftEdge)/(rightEdge-leftEdge),0,1));
+  const pitch=Math.atan2(rightY-leftY,rightEdge-leftEdge);
+  const foundation=group(world);
+  box(foundation,0,-.61,0,13.9,.40,8.55,darkWood,.48);
+  box(foundation,0,-.395,0,13.77,.115,8.43,oak,.42);
+  box(foundation,0,-.225,0,13.70,.27,8.36,earth,.38);
+  box(foundation,0,-.060,0,6.58,.165,8.20,sand,.13);
+  for (const [side,cx,top] of [[-1,-4.99,leftY],[1,4.99,rightY]]) {
+    const bank=group(foundation);
+    box(bank,cx,(top-.22)/2,0,3.50,top+.14,8.10,bankClay,.26);
+    box(bank,cx,top-.36,0,3.515,.22,8.11,soilTrim,.12);
+    box(bank,cx,top-.112,0,3.52,.224,8.12,grass,.13);
+    for(let i=0;i<13;i++){
+      const z=-3.74+i*.615;
+      box(bank,cx+rnd(-.07,.07),rnd(.16,.28),z,3.46,.28,.54,choose(stone),.09);
+      const innerX=side===-1?leftEdge+.012:rightEdge-.012;
+      if(i%2===0) {
+        const a=ellipse(bank,innerX,top-rnd(.28,.48),z,.046,rnd(.06,.10),rnd(.12,.22),choose(mossMats));
+        a.rotation.x=rnd(-.3,.3);
+      }
+    }
+    // 通行带覆盖岸边倒角，和桥板端部交叠；不是一块悬空跳板。
+    box(bank,side*4.97,top-.052,.055,3.50,.105,1.91,choose(pavers),.07);
+    for(let i=0;i<5;i++){
+      box(bank,side*(3.55+i*.57),top+.003,.972,.49,.065,.14,choose(stone),.045);
+    }
+  }
+
+  const creek=group(world);
+  const waterMat=new T.MeshPhysicalMaterial({
+    color:'#92c8bc', map:current, roughness:.19, metalness:.015,
+    ior:1.333, transmission:.52, thickness:.16, attenuationDistance:1.7,
+    attenuationColor:'#a1d5bc', clearcoat:.35, clearcoatRoughness:.15,
+    side:T.FrontSide
+  });
+  const water=mesh(creek,new T.PlaneGeometry(6.50,8.19),waterMat,0,waterY,0,false);
+  water.rotation.x=-PI/2;
+  for(let i=0;i<23;i++){
+    const side=i%2?1:-1;
+    const x=side*rnd(2.67,3.18), z=rnd(-3.94,3.93);
+    ellipse(creek,x,.048,z,rnd(.08,.23),rnd(.055,.127),rnd(.09,.24),choose(stone),false);
+  }
+  const ripples=[];
+  for(let i=0;i<18;i++){
+    const m=new T.MeshBasicMaterial({
+      color:i%3?'#e2f6e6':'#c1e3cf',transparent:true,opacity:.36,
+      depthWrite:false,toneMapped:false
+    });
+    const l=rnd(.13,.54);
+    const o=tube(creek,[[-l,0,0],[-l*.42,0,.028],[l*.25,0,.013],[l,0,-.022]],.010,m,12,5);
+    o.castShadow=false;
+    o.position.x=rnd(-2.65,2.65);
+    ripples.push({o,m,z:rnd(-3.94,3.94),v:rnd(.14,.31),phase:rnd(0,TAU)});
+  }
+
+  // 桥拱：放射状拱券石有真实孔洞；填石的下边界沿外拱线。
+  // 所有轮轴件都属于 hoist，不在桥的父子层级内。
+  const bridge=group(world);
+  const spring=.38, ix=2.38, iy=1.26, ox=2.82, oy=1.58;
+  function wedge(a,b,inX,inY,outX,outY) {
+    const p=[];
+    for(let j=0;j<=8;j++){
+      const t=mix(a,b,j/8);
+      p.push([outX*Math.cos(t),spring+outY*Math.sin(t)]);
+    }
+    for(let j=8;j>=0;j--){
+      const t=mix(a,b,j/8);
+      p.push([inX*Math.cos(t),spring+inY*Math.sin(t)]);
+    }
+    return xyShape(p);
+  }
+  fromShape(bridge,wedge(0,PI,ix+.012,iy+.012,ox-.008,oy-.008),1.78,.009,0,mortar);
+  const count=15;
+  for(let i=0;i<count;i++){
+    const a=PI*i/count+.012, b=PI*(i+1)/count-.012;
+    const cap=i===Math.floor(count/2);
+    const s=wedge(a,b,ix+(cap?-.026:0),iy+(cap?-.045:0),ox,oy+(cap?.035:0));
+    fromShape(bridge,s,1.92,cap?.027:.022,rnd(-.013,.013),cap?stone[4]:choose(stone));
+  }
+  const topOfArch=x=>Math.abs(x)<ox?spring+oy*Math.sqrt(1-(x/ox)**2):.12;
+  for(let col=0;col<16;col++){
+    const a=leftEdge+(rightEdge-leftEdge)*col/16+.012;
+    const b=leftEdge+(rightEdge-leftEdge)*(col+1)/16-.012;
+    for(let row=0;row<3;row++){
+      const low=[],high=[];
+      for(let j=0;j<=9;j++){
+        const x=mix(a,b,j/9);
+        const lower=topOfArch(x)-.025;
+        const upper=deckY(x)-.085;
+        const f=row/3, g=(row+1)/3;
+        low.push([x,mix(lower,upper,f)+.007]);
+        high.unshift([x,mix(lower,upper,g)-.007]);
+      }
+      fromShape(bridge,xyShape([...low,...high]),1.86,.016,0,choose(stone));
+    }
+  }
+  for(const s of [-1,1]){
+    box(bridge,s*2.62,.198,0,.52,.392,1.98,mortar,.065);
+    box(bridge,s*2.70,.29,0,.42,.25,2.05,stone[2],.045);
+  }
+  const road=box(bridge,0,(leftY+rightY)/2-.085,.015,
+    (rightEdge-leftEdge)/Math.cos(pitch)+.045,.17,2.13,pavers[2],.038);
+  road.rotation.z=pitch;
+  // 面层的浅拼缝不切断连续的承重板。
+  for(let i=0;i<12;i++){
+    const x=mix(leftEdge+.27,rightEdge-.27,i/11);
+    for(let j=0;j<2;j++){
+      const t=box(bridge,x,deckY(x)-.011,-.435+j*.94,.52,.044,.90,
+        pavers[(i+j*2)%pavers.length],.034);
+      t.rotation.z=pitch;
+    }
+  }
+  for(const z of [-bridgeHalf,bridgeHalf]){
+    for(let i=0;i<11;i++){
+      const x=mix(-2.97,2.97,i/10);
+      box(bridge,x,deckY(x)+.105,z,.553,.22,.20,choose(stone),.055).rotation.z=pitch;
+    }
+    for(const x of [-3.16,-1.69,0,1.69,3.16]){
+      const y=deckY(x);
+      box(bridge,x,y+.19,z,.215,.39,.235,stone[2],.047);
+      box(bridge,x,y+.385,z,.25,.105,.265,stone[4],.036);
+    }
+  }
+  for(const [x,z,sx] of [[-2.2,1.008,.16],[-1.85,1.012,.13],[2.34,1.012,.17],[2.62,1.012,.15]]){
+    ellipse(bridge,x,topOfArch(x)+.045,z,sx,.065,.028,choose(mossMats));
+  }
+
+  // 下码头位于拱前的回水边；从码头可直接走入拱下侧沿的卸件台。
+  const dock=group(world);
+  function planks(parent,x,z,y,w,d,n,material=oak) {
+    for(let i=0;i<n;i++){
+      const xx=x-w/2+(i+.5)*w/n;
+      box(parent,xx,y-.055,z,w/n-.014,.11,d,material,.026).rotation.y=rnd(-.009,.009);
+    }
+  }
+  planks(dock,-2.52,2.87,lowerY,1.46,2.25,6);
+  planks(dock,-2.42,.88,lowerY,1.16,1.80,5);
+  for(const [x,z] of [[-2.0,3.83],[-2.0,2.08],[-2.03,1.46],[-2.05,.22],[-3.08,3.83]]){
+    box(dock,x,.23,z,.13,.49,.13,darkWood,.043);
+    box(dock,x,.475,z,.16,.075,.16,oak,.032);
+  }
+  for(const z of [1.80,3.96]){
+    box(dock,-2.74,.63,z,.95,.07,.067,wood,.022);
+    box(dock,-3.15,.545,z,.10,.31,.11,darkWood,.026);
+  }
+
+  function sack(parent,x,y,z,k=1,stamp=true){
+    const g=group(parent,x,y,z);
+    g.scale.setScalar(k);
+    ellipse(g,0,.204,0,.193,.225,.153,linen);
+    ellipse(g,.035,.391,0,.095,.086,.086,linen);
+    const tie=mesh(g,new T.TorusGeometry(.077,.012,8,21),ropeMat,.032,.376,0);
+    tie.rotation.x=PI/2;
+    if(stamp){
+      const patch=box(g,.008,.211,.146,.12,.078,.017,paper,.013);
+      patch.rotation.z=-.16;
+      box(g,.033,.217,.158,.03,.026,.008,red,.004);
+    }
+    return g;
+  }
+  function parcel(parent,x,y,z,w=.24,h=.16,d=.19){
+    const g=group(parent,x,y,z);
+    box(g,0,h/2-.008,0,w,h,d,linen,.025);
+    box(g,0,h-.009,0,.036,.015,d+.004,paper,.007,false);
+    box(g,0,h*.5,d*.5,.037,h-.02,.01,paper,.006,false);
+    return g;
+  }
+  function envelope(parent,x,y,z,k=1){
+    const g=group(parent,x,y,z);
+    g.scale.setScalar(k);
+    box(g,0,0,0,.224,.145,.028,paper,.014);
+    const stitch=(a,b)=>rod(g,a,b,.0034,ropeMat);
+    stitch([-.096,.049,.017],[0,-.015,.017]);
+    stitch([0,-.015,.017],[.096,.049,.017]);
+    ellipse(g,0,-.014,.022,.023,.022,.008,red,false);
+    return g;
+  }
+  box(dock,-3.00,.54,3.51,.43,.28,.37,wood,.04);
+  sack(dock,-2.88,lowerY-.02,3.11,.86).rotation.z=-.16;
+  parcel(dock,-3.00,.67,3.50,.27,.14,.205).rotation.y=.19;
+  ao(dock,-2.82,lowerY,3.18,.68,.53);
+
+  // 动力与提升：X 向水轮轴 -> 竖向闭环皮带 -> 上绳鼓 ->
+  // 两只导绳轮 -> 拱外 Z=2.57 的自由垂线。两绳在篮中心附近对称。
+  const hoist=group(world);
+  const wx=-1.55, wy=.704, wz=1.66, wr=.605;
+  const liftX=-2.905, liftZ=2.57;
+  const sheaveY=3.63;
+  const basketLow=lowerY+.014;
+  const basketHigh=leftY+.014;
+  const wheel=group(hoist,wx,wy,wz);
+  for(const x of [-.154,.154]){
+    wheelRing(wheel,0,0,wr-.038,.050,wood,x);
+    wheelRing(wheel,0,0,wr-.093,.020,iron,x);
+  }
+  for(let i=0;i<9;i++){
+    const a=TAU*i/9;
+    const y=Math.cos(a),z=Math.sin(a);
+    const slat=box(wheel,0,y*(wr-.044),z*(wr-.044),.42,.123,.077,oak,.026);
+    slat.rotation.x=a;
+    rod(wheel,[0,y*.078,z*.078],[0,y*.544,z*.544],.034,darkWood);
+    for(const x of [-.163,.163])
+      ellipse(wheel,x,y*.55,z*.55,.025,.028,.028,brass,false);
+  }
+  rod(wheel,[-.27,0,0],[.27,0,0],.104,iron);
+  wheelRing(wheel,0,0,.105,.027,brass,.275);
+  rod(hoist,[liftX-.09,wy,wz],[wx-.12,wy,wz],.057,iron);
+  // 轴承座和两根承力立柱都在吊篮扫掠体积之外。
+  for(const x of [-2.62,-1.88]){
+    box(hoist,x,.24,wz,.19,.73,.24,darkWood,.043);
+    box(hoist,x,wy-.015,wz,.22,.18,.195,iron,.032);
+  }
+  for(const z of [1.66,3.13]){
+    box(hoist,-3.47,leftY+.70,z,.18,1.43,.18,darkWood,.045);
+    box(hoist,-3.47,leftY+.065,z,.31,.17,.29,stone[2],.052);
+    box(hoist,-3.20,sheaveY-.10,z,.73,.17,.146,wood,.032);
+    rod(hoist,[-3.45,3.03,z],[-2.96,3.50,z],.047,wood);
+  }
+  box(hoist,liftX-.02,sheaveY+.147,2.40,.21,.147,1.70,wood,.044);
+
+  const driveR=.145;
+  function pulley(parent,x,y,z,r){
+    const g=group(parent,x,y,z);
+    for(const f of [-1,1]) wheelRing(g,0,0,r,.022,iron,f*.038);
+    rod(g,[-.075,0,0],[.075,0,0],r*.43,brass);
+    for(let i=0;i<5;i++){
+      const a=TAU*i/5;
+      rod(g,[.011,0,0],[.011,Math.cos(a)*r*.94,Math.sin(a)*r*.94],.015,brass);
+    }
+    return g;
+  }
+  const lowerDrive=pulley(hoist,liftX,wy,wz,driveR);
+  const upperDrive=pulley(hoist,liftX,sheaveY,wz,driveR);
+  const redirectA=pulley(hoist,liftX-.13,sheaveY,liftZ-.10,.10);
+  const redirectB=pulley(hoist,liftX+.13,sheaveY,liftZ-.10,.10);
+  const driveLoop=[];
+  for(let i=0;i<=10;i++){
+    const a=PI*i/10;
+    driveLoop.push([liftX,sheaveY+Math.sin(a)*driveR,wz+Math.cos(a)*driveR]);
+  }
+  for(let i=0;i<=10;i++){
+    const a=PI+PI*i/10;
+    driveLoop.push([liftX,wy+Math.sin(a)*driveR,wz+Math.cos(a)*driveR]);
+  }
+  tube(hoist,driveLoop,.012,ropeMat,112,7,true);
+  const beltMarks=[];
+  const straight=sheaveY-wy, halfCircle=PI*driveR;
+  const loopLength=2*(straight+halfCircle);
+  function beltPosition(s){
+    s=mod(s,loopLength);
+    if(s<straight) return [wy+s,wz+driveR];
+    s-=straight;
+    if(s<halfCircle) {
+      const a=s/driveR;
+      return [sheaveY+Math.sin(a)*driveR,wz+Math.cos(a)*driveR];
+    }
+    s-=halfCircle;
+    if(s<straight) return [sheaveY-s,wz-driveR];
+    const a=PI+(s-straight)/driveR;
+    return [wy+Math.sin(a)*driveR,wz+Math.cos(a)*driveR];
+  }
+  for(let i=0;i<16;i++)
+    beltMarks.push(ellipse(hoist,liftX+.015,wy,wz,.012,.022,.018,linen,false));
+  for(const offset of [-.13,.13]){
+    tube(hoist,[
+      [liftX+offset,sheaveY+.12,wz],
+      [liftX+offset,sheaveY+.10,1.98],
+      [liftX+offset,sheaveY+.10,2.43],
+      [liftX+offset,sheaveY+.077,2.54]
+    ],.010,ropeMat,18,6);
+  }
+  const basket=group(hoist,liftX,basketLow,liftZ);
+  box(basket,0,.047,0,.62,.095,.53,darkWood,.047);
+  for(const x of [-.276,.276]){
+    for(let j=0;j<3;j++)
+      box(basket,x,.116+j*.069,0,.039,.052,.51,oak,.017);
+  }
+  for(const z of [-.233,.233]){
+    for(let j=0;j<3;j++)
+      box(basket,0,.116+j*.069,z,.55,.052,.037,wood,.017);
+    for(const x of [-.269,.269])
+      box(basket,x,.157,z,.064,.251,.067,darkWood,.023);
+  }
+  sack(basket,-.105,.079,-.02,.67).rotation.z=.09;
+  parcel(basket,.106,.087,.042,.19,.18,.19).rotation.y=-.08;
+  for(const x of [-1,1]){
+    tube(basket,[
+      [x*.266,.258,-.217],[x*.214,.38,-.128],
+      [x*.13,.53,0],[x*.214,.38,.128],[x*.266,.258,.217]
+    ],.013,ropeMat,23,7);
+  }
+  const liveRopes=[-.13,.13].map(dx=>{
+    const o=mesh(hoist,new T.CylinderGeometry(.011,.011,1,9),ropeMat,
+      liftX+dx,2,liftZ,false);
+    return o;
+  });
+  const basketAO=ao(dock,liftX,lowerY,liftZ,.84,.74,.70);
+  // 货口前沿 x=-3.22；篮近岸边 x=-3.215。停靠时两块踏面同高。
+  planks(hoist,-3.68,liftZ,leftY,.92,1.30,5,oak);
+  for(const z of [2.00,3.11]){
+    box(hoist,-3.72,leftY+.22,z,.99,.073,.072,wood,.026);
+    box(hoist,-3.28,leftY+.115,z,.10,.28,.10,darkWood,.027);
+  }
+  label(hoist,-3.98,leftY+.26,3.13,.64,.23,'站台货口');
+  parcel(hoist,-3.82,leftY,2.77,.27,.16,.24).rotation.y=.14;
+
+  // 双岸建筑。邮局正面敞开；屋盖仅向后延伸，不遮前侧分拣台。
+  function roof(parent,w,d,y,z,palette){
+    const half=w/2, rise=.69, slope=Math.hypot(half,rise);
+    for(const side of [-1,1]){
+      const g=group(parent,side*half/2,y+rise/2,z);
+      g.rotation.z=-side*Math.atan2(rise,half);
+      box(g,0,0,0,slope+.12,.13,d+.14,wood,.058);
+      for(let i=0;i<5;i++){
+        const zt=z-d/2+(i+.5)*d/5;
+        const shingle=box(g,0,.079,zt-z,slope+.14,.115,d/5+.028,
+          palette[(i+(side===1?2:0))%palette.length],.053);
+        shingle.rotation.y=rnd(-.017,.017);
+      }
+    }
+    tube(parent,[[0,y+rise+.087,z-d/2-.08],[.016,y+rise+.106,z-d*.18],
+      [-.009,y+rise+.101,z+d*.18],[0,y+rise+.085,z+d/2+.08]],
+      .086,palette[1],24,12);
+  }
+  function windowPanel(parent,x,y,z,w,h){
+    box(parent,x,y,z,w+.12,h+.12,.12,darkWood,.047);
+    box(parent,x,y,z+.070,w,h,.058,goldGlow,.032,false);
+    box(parent,x,y,z+.109,.043,h+.04,.033,cream,.013);
+    box(parent,x,y,z+.111,w+.037,.041,.032,cream,.012);
+    box(parent,x,y-h/2-.04,z+.128,w+.16,.07,.21,oak,.026);
+  }
+  function lamp(parent,x,y,z){
+    const g=group(parent,x,y,z);
+    tube(g,[[0,.21,-.15],[0,.32,-.07],[0,.32,.06],[0,.19,.12]],.022,iron,15,8);
+    const body=group(g,0,0,.12);
+    box(body,0,0,0,.119,.188,.113,goldGlow,.029,false);
+    turned(body,0,.109,0,[[0,.071],[.05,.066],[.098,.004],[.093,0],[0,0]],iron);
+    box(body,0,-.105,0,.153,.036,.144,iron,.018);
+    for(const a of [-.06,.06]) for(const b of [-.053,.053])
+      rod(body,[a,-.10,b],[a,.105,b],.008,iron);
+    return g;
+  }
+  function platform(parent,w,d,z){
+    box(parent,0,.052,z,w,.144,d,stone[1],.095);
+    box(parent,0,.128,z,w+.035,.084,d+.027,stone[4],.063);
+    return .17;
+  }
+
+  const station=group(world,-5.12,leftY-.02,-1.62);
+  const stFloor=platform(station,2.77,1.97,0);
+  ao(world,-5.12,leftY,-1.63,3.34,2.74,.62);
+  box(station,0,stFloor+.72,-.10,2.57,1.48,1.67,lime,.134);
+  box(station,0,stFloor+.12,-.10,2.60,.24,1.69,stone[2],.075);
+  box(station,0,stFloor+1.38,-.10,2.65,.15,1.77,wood,.061);
+  roof(station,2.83,2.12,stFloor+1.46,-.061,roofGreen);
+  for(const x of [-1.13,1.13])
+    box(station,x,stFloor+.72,.74,.12,1.42,.13,wood,.037);
+  windowPanel(station,-.67,stFloor+.82,.77,.62,.53);
+  box(station,.49,stFloor+.54,.77,.65,1.17,.12,darkWood,.072);
+  box(station,.49,stFloor+.52,.85,.51,1.035,.073,teal,.068);
+  windowPanel(station,.49,stFloor+.75,.892,.30,.27);
+  ellipse(station,.64,stFloor+.44,.905,.037,.036,.028,brass);
+  label(station,-.11,stFloor+1.25,.927,1.38,.30,'溪桥乡站','MAIL  ·  RIVER BANK');
+  lamp(station,.99,stFloor+1.07,.85);
+  box(station,-.68,.072,1.07,.94,.153,.27,stone[3],.064);
+  box(station,.49,.070,1.09,.69,.15,.31,stone[3],.067);
+  box(station,1.09,.43,.95,.33,.61,.12,oak,.041);
+  for(let i=0;i<3;i++){
+    const g=group(station,1.09,.60-i*.155,1.026);
+    label(g,0,0,0,.29,.111,['早班','午班','晚班'][i]);
+    g.rotation.z=[-.032,.025,-.069][i];
+  }
+  const looseSign=group(station,1.18,.27,1.116);
+  label(looseSign,0,0,0,.30,.107,'加班');
+  box(station,-.95,.16,1.18,.41,.34,.32,darkWood,.048);
+  box(station,-.95,.342,1.18,.47,.071,.37,red,.036);
+  box(station,-.95,.274,1.353,.14,.036,.012,iron,.008);
+  sack(station,-1.33,0,1.26,.73).rotation.z=.12;
+
+  const post=group(world,4.99,rightY-.02,-1.61);
+  const poFloor=platform(post,2.86,2.06,.03);
+  ao(world,4.99,rightY,-1.63,3.37,2.65,.62);
+  const room=group(post,0,poFloor,0);
+  box(room,0,.75,-.819,2.67,1.52,.16,lime,.08);
+  box(room,-1.25,.75,-.38,.16,1.51,.94,lime,.061);
+  box(room,1.24,.38,-.31,.16,.77,1.06,lime,.060);
+  for(const x of [-1.27,1.27]){
+    box(room,x,.77,.62,.13,1.54,.15,darkWood,.032);
+    box(room,x,.105,.62,.22,.22,.24,stone[3],.042);
+  }
+  box(room,0,1.49,-.26,2.74,.17,1.83,wood,.057);
+  roof(room,2.86,1.71,1.57,-.267,terracotta);
+  label(room,0,1.463,.74,1.33,.27,'河坡邮屋','SORT  ·  STAMP', '#efd6ab');
+  lamp(room,1.05,1.17,.51);
+  box(room,-.50,.37,-.10,1.47,.71,.66,wood,.057);
+  box(room,-.50,.746,-.095,1.62,.109,.75,oak,.045);
+  box(room,-.49,.39,.249,1.29,.43,.032,oak,.038);
+  label(room,-.48,.40,.274,.61,.19,'盖章台');
+  // 格柜在台面后缘，保留前侧盖戳操作面。
+  const cabinet=group(room,-.42,.791,-.52);
+  box(cabinet,0,.279,-.059,1.46,.58,.145,darkWood,.041);
+  for(let i=0;i<4;i++)
+    box(cabinet,-.693+i*.462,.279,.051,.053,.564,.14,oak,.017);
+  for(let j=0;j<3;j++)
+    box(cabinet,0,.017+j*.263,.051,1.46,.05,.146,oak,.016);
+  for(const [i,j,n] of [[0,0,2],[2,0,1],[1,1,2],[2,1,1]]){
+    for(let k=0;k<n;k++)
+      envelope(cabinet,-.46+.46*i+k*.078,.106+.263*j,.14,.75).rotation.z=rnd(-.16,.12);
+  }
+  const stamp=group(room,-.98,.812,.061);
+  box(stamp,0,.022,0,.18,.054,.13,darkWood,.025);
+  turned(stamp,0,.112,0,[
+    [0,0],[.047,0],[.052,.025],[.035,.061],[.045,.089],
+    [.075,.113],[.07,.151],[.041,.176],[0,.177]
+  ],red);
+  box(room,-.708,.822,.062,.22,.055,.15,iron,.030);
+  box(room,-.708,.85,.062,.167,.013,.102,red,.012);
+  const letter=envelope(room,-.30,.821,.095,1.15);
+  letter.rotation.x=-PI/2;
+  letter.rotation.z=.15;
+  sack(room,.77,-.021,-.19,.92).rotation.z=-.12;
+  sack(room,1.024,-.021,.01,.65).rotation.z=.15;
+  parcel(room,.77,0,.45,.42,.25,.34).rotation.y=-.14;
+  ao(room,.76,0,.20,.77,.81,.65);
+  box(post,0,.064,1.17,1.72,.13,.38,stone[3],.078);
+  const collection=group(world,6.27,rightY,.45);
+  ao(collection,0,0,0,.69,.61);
+  box(collection,0,.07,0,.48,.15,.39,stone[2],.066);
+  box(collection,0,.34,0,.13,.53,.13,darkWood,.034);
+  box(collection,0,.67,0,.46,.48,.35,red,.11);
+  box(collection,0,.745,.177,.27,.046,.016,iron,.012);
+  envelope(collection,0,.60,.183,.7);
+
+  // 三个角色均以脚底为局部原点；呼吸只移身体，不挪脚。
+  function eye(parent,x,y,z,r){
+    ellipse(parent,x,y,z,r,r*1.14,r*.62,ink,false);
+    ellipse(parent,x-r*.19,y+r*.32,z+r*.58,r*.21,r*.21,r*.12,white,false);
+  }
+  const actors=[];
+  function breathe(g,body,phase,x=.018,y=.024){
+    actors.push({g,body,phase,x,y});
+  }
+
+  const bear=group(world,-4.085,leftY-.005,-.45);
+  bear.rotation.y=-.23;
+  ao(bear,0,0,0,.76,.66);
+  const fur=glaze('#ac7754');
+  const muzzle=glaze('#e5bc91');
+  for(const x of [-.13,.13]) ellipse(bear,x,.085,.045,.126,.103,.141,fur);
+  const bearBody=group(bear,0,.105,0);
+  ellipse(bearBody,0,.298,0,.254,.317,.191,fur);
+  ellipse(bearBody,0,.297,.138,.155,.192,.071,muzzle);
+  const bearHead=group(bearBody,0,.595,.025);
+  ellipse(bearHead,0,0,0,.244,.212,.184,fur);
+  for(const x of [-.173,.173]){
+    ellipse(bearHead,x,.152,-.006,.091,.090,.065,fur);
+    ellipse(bearHead,x,.152,.045,.052,.050,.023,muzzle);
+    eye(bearHead,x*.47,.018,.166,.025);
+  }
+  ellipse(bearHead,0,-.064,.152,.111,.08,.058,muzzle);
+  ellipse(bearHead,0,-.039,.208,.044,.030,.021,ink);
+  const hat=group(bearHead,.024,.176,-.003);
+  hat.rotation.z=-.12;
+  ellipse(hat,0,.039,0,.180,.072,.133,teal);
+  ellipse(hat,0,0,.088,.160,.025,.119,teal);
+  ellipse(hat,0,.041,.128,.039,.031,.014,brass);
+  ellipse(bearBody,-.218,.320,.032,.093,.167,.097,fur).rotation.z=-.33;
+  const bearArm=group(bearBody,.209,.397,.015);
+  ellipse(bearArm,.045,.052,.071,.085,.164,.084,fur).rotation.z=-.42;
+  const board=group(bearArm,.082,.123,.125);
+  label(board,0,0,0,.34,.144,'早班补贴');
+  board.rotation.z=.14;
+  breathe(bear,bearBody,0);
+
+  const goose=group(world,-2.225,lowerY-.008,3.39);
+  goose.rotation.y=-.56;
+  ao(goose,0,0,0,.78,.59);
+  for(const x of [-.104,.104]){
+    rod(goose,[x,.039,.085],[x,.20,.024],.026,orange);
+    ellipse(goose,x,.037,.109,.081,.035,.108,orange);
+  }
+  const gooseBody=group(goose,0,.139,0);
+  ellipse(gooseBody,0,.173,0,.212,.201,.309,white);
+  ellipse(gooseBody,0,.242,-.24,.137,.099,.161,white).rotation.x=-.37;
+  for(const x of [-.158,.158])
+    ellipse(gooseBody,x,.174,-.07,.077,.108,.214,cream).rotation.x=-.18;
+  const neck=group(gooseBody,0,.217,.15);
+  tube(neck,[[0,-.056,.007],[0,.104,.069],[0,.26,.074],[0,.36,.125]],
+    .083,white,20,12);
+  ellipse(neck,0,.359,.14,.118,.104,.127,white);
+  ellipse(neck,0,.326,.254,.077,.036,.118,orange);
+  for(const x of [-.086,.086]) eye(neck,x,.378,.207,.017);
+  tube(gooseBody,[[-.104,.252,.196],[-.063,.29,.245],
+    [.055,.293,.245],[.106,.252,.184]],.020,red,17,7);
+  breathe(goose,gooseBody,1.9,.014,.023);
+
+  const robin=group(world,3.75,rightY-.008,.62);
+  robin.rotation.y=.28;
+  ao(robin,0,0,0,.59,.54);
+  for(const x of [-.069,.069]){
+    rod(robin,[x,.049,.008],[x,.157,-.021],.015,brass);
+    rod(robin,[x,.028,-.008],[x,.028,.093],.015,orange);
+  }
+  const feather=glaze('#92755c');
+  const bib=glaze('#c87959');
+  const robinBody=group(robin,0,.13,0);
+  ellipse(robinBody,0,.168,0,.168,.198,.154,feather);
+  ellipse(robinBody,0,.159,.105,.129,.153,.082,bib);
+  ellipse(robinBody,0,.347,.03,.147,.135,.127,feather);
+  ellipse(robinBody,0,.329,.116,.108,.095,.057,bib);
+  ellipse(robinBody,0,.329,.179,.046,.025,.065,orange);
+  for(const x of [-.092,.092]) eye(robinBody,x,.377,.131,.019);
+  for(const x of [-.137,.137])
+    ellipse(robinBody,x,.169,-.025,.058,.124,.101,sage).rotation.z=x*1.3;
+  ellipse(robinBody,0,.123,-.156,.071,.038,.122,feather).rotation.x=.28;
+  const cap=group(robinBody,-.024,.462,.013);
+  ellipse(cap,0,0,0,.126,.042,.111,teal);
+  ellipse(cap,0,-.023,.061,.115,.018,.075,teal);
+  const clipboard=group(robinBody,.106,.113,.161);
+  clipboard.rotation.z=-.19;
+  clipboard.rotation.x=-.21;
+  label(clipboard,0,0,0,.19,.229,'点名');
+  box(clipboard,0,.111,.028,.073,.038,.025,brass,.012);
+  breathe(robin,robinBody,3.1,.024,.039);
+
+  // 邮车沿桥的步行面往返。车架按路面坡度俯仰，轮子按里程转动。
+  const cart=group(world);
+  const cartTurn=group(cart);
+  const cartFrame=group(cartTurn);
+  const wheels=[];
+  const tireR=.146;
+  box(cartFrame,0,.241,0,.79,.089,.46,teal,.054);
+  box(cartFrame,0,.171,0,.65,.073,.36,darkWood,.030);
+  for(const x of [-.257,.257]){
+    rod(cartFrame,[x,tireR,-.30],[x,tireR,.30],.033,iron);
+    for(const z of [-.254,.254]){
+      const g=group(cartFrame,x,tireR,z);
+      const rimMesh=mesh(g,new T.TorusGeometry(.118,.028,10,28),iron);
+      rimMesh.rotation.z=PI/8;
+      mesh(g,new T.TorusGeometry(.095,.012,7,24),brass);
+      ellipse(g,0,0,0,.037,.037,.036,brass);
+      for(let i=0;i<6;i++){
+        const a=TAU*i/6;
+        rod(g,[0,0,0],[.104*Math.cos(a),.104*Math.sin(a),0],.011,oak);
+      }
+      wheels.push(g);
+    }
+  }
+  for(const z of [-.200,.200])
+    box(cartFrame,0,.325,z,.78,.108,.06,oak,.024);
+  box(cartFrame,-.355,.326,0,.076,.103,.421,wood,.027);
+  tube(cartFrame,[[-.375,.248,-.163],[-.457,.349,-.168],[-.573,.474,-.17],
+    [-.616,.479,0],[-.573,.474,.17],[-.457,.349,.168],[-.375,.248,.163]],
+    .023,brass,30,8);
+  sack(cartFrame,-.135,.273,0,.71).rotation.z=-.15;
+  parcel(cartFrame,.162,.274,.008,.262,.225,.236).rotation.y=.12;
+  const cartBadge=group(cartFrame,.031,.316,.246);
+  envelope(cartBadge,0,0,0,.57);
+  const cartShadow=ao(world,0,leftY,0,1.47,.82,.58);
+
+  // 零散苔团、草簇和晨雾避开车道与起降口。
+  const stems=[];
+  const flowerColors=[cream,orange,red];
+  function tuft(parent,x,y,z,k,flower){
+    const g=group(parent,x,y-.014,z);
+    g.scale.setScalar(k);
+    const lean=rnd(-.12,.12);
+    tube(g,[[0,0,0],[.011,.093,0],[lean*.6,.181,.026],[lean,.238,.031]],
+      .013,choose(mossMats),12,6);
+    ellipse(g,-.042,.104,.013,.073,.022,.037,mossMats[1]).rotation.z=-.46;
+    ellipse(g,.045,.137,.019,.066,.019,.030,mossMats[0]).rotation.z=.49;
+    if(flower){
+      const c=choose(flowerColors);
+      for(let i=0;i<4;i++){
+        const a=i*TAU/4;
+        ellipse(g,lean+Math.cos(a)*.037,.241+Math.sin(a)*.037,.037,.035,.036,.021,c,false);
+      }
+      ellipse(g,lean,.244,.057,.024,.024,.016,cream,false);
+    }
+    stems.push({g,phase:x*.73+z*.41+rnd(-.32,.32),a:rnd(.027,.071)});
+    return g;
+  }
+  const patches=[
+    [-6.22,2.82,leftY],[-4.83,3.36,leftY],[-5.37,-3.25,leftY],
+    [-3.71,-2.81,leftY],[3.71,-3.00,rightY],[4.32,3.33,rightY],
+    [5.76,2.74,rightY],[6.42,-2.71,rightY]
+  ];
+  for(const [x,z,y] of patches){
+    ao(world,x,y,z,1.14,.79,.37);
+    for(let i=0;i<4;i++){
+      const px=x+rnd(-.43,.43), pz=z+rnd(-.36,.36);
+      ellipse(world,px,y+.024,pz,rnd(.10,.20),rnd(.052,.112),rnd(.09,.18),
+        i%3?choose(mossMats):choose(stone));
+      if(i<3) tuft(world,px+rnd(-.06,.06),y+.042,pz,rnd(.63,1.1),i===0);
+    }
+  }
+  function willow(x,y,z,k){
+    const g=group(world,x,y-.018,z);
+    g.scale.setScalar(k);
+    ao(g,0,.02,0,1.19,.95,.64);
+    tube(g,[[0,0,0],[-.042,.31,.008],[.034,.66,-.057],[.11,1.01,-.071],[.042,1.27,-.11]],
+      .088,wood,24,10);
+    tube(g,[[.014,.48,-.017],[-.146,.68,.029],[-.29,.83,.102],[-.46,.98,.116]],
+      .048,wood,17,9);
+    tube(g,[[.077,.68,-.053],[.21,.84,-.115],[.32,.99,-.233],[.43,1.12,-.26]],
+      .042,wood,17,9);
+    for(const [a,b,c,rx,ry,rz] of [
+      [-.37,1.10,.11,.41,.35,.36],[.09,1.35,-.14,.47,.42,.42],
+      [.43,1.17,-.22,.38,.31,.34],[-.15,1.48,-.18,.40,.33,.35],
+      [.086,1.11,.16,.43,.31,.36]
+    ]) ellipse(g,a,b,c,rx,ry,rz,choose(mossMats));
+  }
+  willow(-6.07,leftY,-3.12,.94);
+  willow(5.89,rightY,-3.22,.77);
+  for(const [x,z,y] of [[-4.85,1.91,leftY],[-4.17,2.12,leftY],[4.50,2.15,rightY],[5.41,1.96,rightY]]){
+    const p=box(world,x,y+.023,z,.43,.09,.33,choose(stone),.083);
+    p.rotation.y=rnd(-.26,.24);
+  }
+  const mist=[];
+  for(let i=0;i<9;i++){
+    const m=new T.SpriteMaterial({
+      map:vapor, color:'#f2f4de', transparent:true, opacity:.23,
+      depthWrite:false, toneMapped:false
+    });
+    const o=new T.Sprite(m);
+    world.add(o);
+    o.renderOrder=5;
+    mist.push({o,m,x:rnd(-.85,.62),y:rnd(.30,.67),p:i/9,w:rnd(.83,1.68)});
+  }
+  const motes=[];
+  for(let i=0;i<12;i++){
+    const m=new T.SpriteMaterial({
+      map:vapor,color:'#fff4c4',opacity:.65,transparent:true,depthWrite:false,toneMapped:false
+    });
+    const o=new T.Sprite(m);
+    world.add(o);
+    o.scale.setScalar(rnd(.039,.085));
+    motes.push({o,x:rnd(-5.9,5.9),y:rnd(2.39,4.70),z:rnd(-3.45,3.33),p:rnd(0,TAU)});
+  }
+
+  // 动画：吊篮两端驻停，绳段按实际端点重新求长度。
+  // 上驱动轮连续转，导绳轮只在吊篮移动时转；卷筒用离合保持停层。
+  let previousLift=basketLow;
+  let redirectAngle=0;
+  let lastCartX=-5.29, wheelAngle=0;
+  function motion(t){
+    const q=mod(t+1.0,22);
+    let stage=0;
+    if(q>=3 && q<9) stage=smoother((q-3)/6);
+    else if(q>=9 && q<13) stage=1;
+    else if(q>=13 && q<19) stage=1-smoother((q-13)/6);
+    const by=mix(basketLow,basketHigh,stage);
+    basket.position.y=by;
+    const top=sheaveY+.011, bottom=by+.53;
+    for(const rope of liveRopes){
+      rope.position.y=(top+bottom)/2;
+      rope.scale.y=top-bottom;
+    }
+    basketAO.material.opacity=.66*Math.exp(-3.2*(by-basketLow));
+    redirectAngle-=(by-previousLift)/.10;
+    redirectA.rotation.x=redirectB.rotation.x=redirectAngle;
+    previousLift=by;
+    const drive=-t*.82;
+    wheel.rotation.x=drive;
+    lowerDrive.rotation.x=upperDrive.rotation.x=drive;
+    for(let i=0;i<beltMarks.length;i++){
+      const [y,z]=beltPosition(i*loopLength/beltMarks.length+t*.82*driveR);
+      beltMarks[i].position.y=y;
+      beltMarks[i].position.z=z;
+    }
+
+    const span=mod(t+3,32);
+    const a=-5.29, b=5.21;
+    let x=a, yaw=0, turn=0;
+    if(span<13){
+      x=mix(a,b,smooth(span/13));
+    }else if(span<16){
+      x=b; turn=smoother((span-13)/3); yaw=PI*turn;
+    }else if(span<29){
+      x=mix(b,a,smooth((span-16)/13)); yaw=PI;
+    }else{
+      x=a; turn=smoother((span-29)/3); yaw=PI*(1+turn);
+    }
+    const rollPitch=pitch*smooth((x-leftEdge+.25)/.50)*smooth((rightEdge-x+.25)/.50);
+    // x 坡度只施加在外层；反向车架仍跟同一张桥面贴合。
+    cart.position.set(x,deckY(x)+.023,-.115);
+    cart.rotation.z=rollPitch;
+    cartTurn.rotation.y=yaw;
+    cartFrame.position.y=.004*Math.sin(t*8.3)*(span<13||(span>=16&&span<29)?1:0);
+    wheelAngle-=Math.abs(x-lastCartX)/tireR;
+    for(const w of wheels) w.rotation.z=wheelAngle;
+    lastCartX=x;
+    cartShadow.position.set(x,deckY(x)+.014,-.115);
+    cartShadow.rotation.set(-PI/2,-rollPitch,0,'XYZ');
+
+    current.offset.y=mod(t*.034,1);
+    for(const {o,m,z,v,phase} of ripples){
+      const zz=mod(z+t*v+4,8)-4;
+      o.position.y=waterY+.016+.004*Math.sin(t*2+phase);
+      o.position.z=zz;
+      o.scale.x=.85+.17*Math.sin(t*1.3+phase);
+      m.opacity=(.26+.13*Math.sin(t*1.7+phase))*smooth((4-Math.abs(zz))/.51);
+    }
+    for(const {body,phase,x,y} of actors){
+      const s=Math.sin(t*2.45+phase);
+      body.scale.set(1-s*x*.5,1+s*y,1-s*x*.5);
+    }
+    bearArm.rotation.x=.12+.19*Math.sin(t*1.94-.7);
+    looseSign.rotation.z=-.10+.027*Math.sin(t*1.94-.7);
+    neck.rotation.x=.12+.17*Math.sin(t*1.51+1);
+    clipboard.rotation.z=-.19+.05*Math.sin(t*1.76+2.9);
+    for(const {g,phase,a} of stems){
+      g.rotation.z=Math.sin(t*1.64+phase)*a;
+      g.rotation.x=Math.cos(t*1.19+phase)*a*.59;
+    }
+    for(const {o,m,x,y,p,w} of mist){
+      const f=mod(t*.042+p,1);
+      o.position.set(x+Math.sin(f*PI)*.31,y+f*.31,mix(-.75,2.36,f));
+      o.scale.set(w*(.8+.75*f),.36+.34*f,1);
+      m.opacity=Math.sin(PI*f)*(.25-.12*f)*(.75+.25*Math.cos(t*.14));
+    }
+    for(const {o,x,y,z,p} of motes){
+      o.position.set(x+Math.sin(t*.54+p)*.23,
+        y+Math.sin(t*.81+p)*.15,z+Math.cos(t*.41+p)*.21);
+      o.material.opacity=.36+.25*Math.sin(t*1.3+p);
+    }
+  }
+
+  // 原生阻尼轨道。用包围盒各角的相机投影来适配窄屏，
+  // 而非改变 32° 镜头或裁掉沙盘前缘。
+  motion(0);
+  const camera=new T.PerspectiveCamera(32,1,.1,110);
+  const focus=V(0,1.48,-.08);
+  const initial={az:.27,el:.47,zoom:1};
+  let az=initial.az,el=initial.el,zoom=1;
+  let goalAz=az,goalEl=el,goalZoom=1;
+  const bounds=new T.Box3().setFromObject(foundation);
+  bounds.max.y=4.38;
+  bounds.min.y=-.84;
+  const corners=[];
+  for(const x of [bounds.min.x,bounds.max.x])
+    for(const y of [bounds.min.y,bounds.max.y])
+      for(const z of [bounds.min.z,bounds.max.z])
+        corners.push(V(x,y,z).sub(focus));
+  const axis=V(0,0,0), right=V(0,0,0), up=V(0,0,0), vertical=V(0,1,0);
+  function fit(){
+    axis.set(Math.sin(az)*Math.cos(el),Math.sin(el),Math.cos(az)*Math.cos(el));
+    right.crossVectors(vertical,axis).normalize();
+    up.crossVectors(axis,right).normalize();
+    const ty=Math.tan(T.MathUtils.degToRad(camera.fov*.5));
+    const tx=ty*camera.aspect;
+    let d=0;
+    for(const p of corners){
+      const along=p.dot(axis);
+      d=Math.max(d,along+Math.max(Math.abs(p.dot(right))/tx,Math.abs(p.dot(up))/ty));
+    }
+    camera.position.copy(focus).addScaledVector(axis,d*1.09*zoom);
+    camera.lookAt(focus);
+  }
+  function resize(){
+    const w=innerWidth,h=Math.max(1,innerHeight);
+    renderer.setSize(w,h,false);
+    camera.aspect=w/h;
+    camera.updateProjectionMatrix();
+    fit();
+  }
+  addEventListener('resize',resize,{passive:true});
+  resize();
+
+  const cvs=renderer.domElement;
+  const pointers=new Map();
+  let pinch=0;
+  function pairDistance(){
+    const [a,b]=pointers.values();
+    return a&&b?Math.hypot(a.x-b.x,a.y-b.y):0;
+  }
+  cvs.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse'&&e.button!==0) return;
+    cvs.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    pinch=pairDistance();
+  });
+  cvs.addEventListener('pointermove',e=>{
+    if(!pointers.has(e.pointerId)) return;
+    const prev=pointers.get(e.pointerId);
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pointers.size===1){
+      goalAz=clamp(goalAz-(e.clientX-prev.x)*.0052,-.91,.96);
+      goalEl=clamp(goalEl+(e.clientY-prev.y)*.0044,.25,.91);
+    }else if(pointers.size===2){
+      const next=pairDistance();
+      if(pinch>0&&next>0) goalZoom=clamp(goalZoom*pinch/next,.68,1.64);
+      pinch=next;
+    }
+  });
+  for(const event of ['pointerup','pointercancel','lostpointercapture']){
+    cvs.addEventListener(event,e=>{
+      pointers.delete(e.pointerId);
+      pinch=pairDistance();
+    });
+  }
+  cvs.addEventListener('wheel',e=>{
+    e.preventDefault();
+    const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?innerHeight:1);
+    goalZoom=clamp(goalZoom*Math.exp(clamp(delta,-170,170)*.00115),.68,1.64);
+  },{passive:false});
+  document.querySelector('#reset').addEventListener('click',()=>{
+    goalAz=initial.az; goalEl=initial.el; goalZoom=1;
+  });
+
+  const reduce=matchMedia('(prefers-reduced-motion: reduce)');
+  let t=0, previous=performance.now();
+  renderer.setAnimationLoop(now=>{
+    const dt=Math.min(.05,Math.max(0,(now-previous)/1000));
+    previous=now;
+    const k=reduce.matches?1:1-Math.pow(1-.074,dt*60);
+    az=mix(az,goalAz,k);
+    el=mix(el,goalEl,k);
+    zoom=mix(zoom,goalZoom,k);
+    if(!reduce.matches){
+      t+=dt;
+      motion(t);
+    }
+    fit();
+    renderer.render(scene,camera);
+  });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,1669 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>月岩听水 · Moonwater</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #202744;
+  }
+  body { font: 13px system-ui, sans-serif; }
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+  }
+  canvas:active { cursor: grabbing; }
+  .controls {
+    position: fixed;
+    top: max(18px, env(safe-area-inset-top));
+    right: max(18px, env(safe-area-inset-right));
+    display: flex;
+    gap: 8px;
+  }
+  button {
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid #eff0ff35;
+    background: #242c4790;
+    color: #f5e6ce;
+    cursor: pointer;
+  }
+  button:hover, button[aria-pressed="true"] { background: #56607bba; }
+  button:focus-visible { outline: 2px solid #ecbf8e; outline-offset: 3px; }
+  button svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.55;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  #sound[aria-pressed="true"] .mute { display: none; }
+  #sound[aria-pressed="false"] .waves { display: none; }
+  .caption {
+    position: fixed;
+    left: max(22px, env(safe-area-inset-left));
+    bottom: max(19px, env(safe-area-inset-bottom));
+    color: #ecedf1ac;
+    letter-spacing: .23em;
+    pointer-events: none;
+    text-shadow: 0 1px 10px #171a2c;
+  }
+  .caption small {
+    display: block;
+    margin-top: 6px;
+    font-size: 9px;
+    letter-spacing: .22em;
+    color: #ecedf174;
+  }
+  #notice {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(80vw, 30rem);
+    height: max-content;
+    text-align: center;
+    line-height: 1.8;
+    color: #f0e6da;
+  }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="月岩听水：双瀑、磨铃水轮与木音片音乐亭"></canvas>
+<div class="controls" aria-label="赏景控制">
+  <button id="sound" type="button" title="开启木音片声音"
+          aria-label="开启木音片声音" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 10h4l5-4v12l-5-4H4z"/>
+      <path class="waves" d="M16 9q3 3 0 6m2-8q5 5 0 10"/>
+      <path class="mute" d="m16 10 4 4m0-4-4 4"/>
+    </svg>
+  </button>
+  <button id="reset" type="button" title="回到初始视角" aria-label="回到初始视角">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 9a7.5 7.5 0 1 1 .7 8M5 9V4m0 5h5"/>
+    </svg>
+  </button>
+</div>
+<div class="caption" aria-hidden="true">月岩听水<small>MOONWATER · 夜间工坊</small></div>
+<div id="notice" role="status" hidden></div>
+
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+import * as THREE from './three.module.min.js';
+
+const notice = document.querySelector('#notice');
+try {
+  start();
+} catch (error) {
+  console.error(error);
+  notice.hidden = false;
+  notice.textContent = '未能打开月岩沙盘。请检查浏览器是否支持 WebGL，以及 cdnjs 是否可访问。';
+}
+
+function start() {
+  const canvas = document.querySelector('#view');
+  const renderer = new THREE.WebGLRenderer({
+    canvas, antialias: true, alpha: false, powerPreference: 'high-performance'
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x252e4e);
+  scene.fog = new THREE.FogExp2(0x303956, .024);
+  const world = new THREE.Group();
+  scene.add(world);
+
+  const TAU = Math.PI * 2;
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const clamp = THREE.MathUtils.clamp;
+  const mix = THREE.MathUtils.lerp;
+  const fract = x => x - Math.floor(x);
+  const smooth = (a, b, x) => {
+    const u = clamp((x - a) / (b - a), 0, 1);
+    return u * u * (3 - 2 * u);
+  };
+  let seed = 19827;
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  const range = (a, b) => mix(a, b, random());
+
+  // A small, coloured photographic studio, baked into an IBL cube.
+  const studio = new THREE.Scene();
+  studio.background = new THREE.Color(0x586486);
+  function softbox(x, y, z, w, h, color, intensity) {
+    const c = new THREE.Color(color).multiplyScalar(intensity);
+    const panel = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide })
+    );
+    panel.position.set(x, y, z);
+    panel.lookAt(0, 0, 0);
+    studio.add(panel);
+  }
+  softbox(-5, 8, 3, 8, 6, 0xe0edff, 3.0);
+  softbox(5, 3, -6, 5, 8, 0x9ab8ff, 2.2);
+  softbox(2, 2, 7, 5, 3, 0xffd5ad, 1.7);
+  const baker = new THREE.PMREMGenerator(renderer);
+  const environment = baker.fromScene(studio, .045, .1, 40);
+  scene.environment = environment.texture;
+  baker.dispose();
+  studio.traverse(o => {
+    if (o.isMesh) {
+      o.geometry.dispose();
+      o.material.dispose();
+    }
+  });
+
+  scene.add(new THREE.HemisphereLight(0xe4eaff, 0x9787a7, 1.36));
+  const key = new THREE.DirectionalLight(0xd6e6ff, 2.15);
+  key.position.set(-6, 12, 7);
+  key.castShadow = true;
+  const shadowSize = matchMedia('(pointer: coarse)').matches ? 1024 : 2048;
+  key.shadow.mapSize.set(shadowSize, shadowSize);
+  Object.assign(key.shadow.camera, {
+    left: -10, right: 10, top: 9, bottom: -9, near: .5, far: 31
+  });
+  key.shadow.camera.updateProjectionMatrix();
+  key.shadow.normalBias = .025;
+  key.shadow.bias = -.00022;
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0xa6bfff, 1.35);
+  rim.position.set(3, 5, -9);
+  scene.add(rim);
+  const bounce = new THREE.DirectionalLight(0xffc8a0, .29);
+  bounce.position.set(1, -4, 7);
+  scene.add(bounce);
+
+  // Procedural tactility: stone pigment, brushed wood, water and soft masks.
+  function painted(w, h, draw) {
+    const cv = document.createElement('canvas');
+    cv.width = w;
+    cv.height = h;
+    draw(cv.getContext('2d'), w, h);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  function stonePaint() {
+    const tex = painted(256, 256, (c, w, h) => {
+      c.fillStyle = '#aeaec6';
+      c.fillRect(0, 0, w, h);
+      for (let i = 0; i < 420; i++) {
+        const x = range(0, w);
+        const y = range(0, h);
+        const r = range(1, 25);
+        const g = c.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, i % 3 ? '#e1deea32' : '#4a52733d');
+        g.addColorStop(1, '#9c9dc200');
+        c.fillStyle = g;
+        c.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+      for (let i = 0; i < 1300; i++) {
+        c.fillStyle = i % 2 ? '#fff9ef28' : '#3a40522a';
+        c.fillRect(range(0, w), range(0, h), range(.4, 1.7), range(.4, 1.6));
+      }
+    });
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(.74, .74);
+    return tex;
+  }
+
+  function timberPaint() {
+    const tex = painted(256, 128, (c, w, h) => {
+      c.fillStyle = '#d7bbad';
+      c.fillRect(0, 0, w, h);
+      for (let i = 0; i < 150; i++) {
+        const y = range(0, h);
+        const k = range(-5, 5);
+        c.strokeStyle = i % 4 ? '#784d422a' : '#ffe5cc54';
+        c.lineWidth = range(.35, 1.5);
+        c.beginPath();
+        c.moveTo(-4, y);
+        c.bezierCurveTo(w * .29, y + k, w * .62, y - k, w + 4, y);
+        c.stroke();
+      }
+      for (const [x, y] of [[37, 31], [170, 96]]) {
+        for (let r = 1; r < 5; r++) {
+          c.strokeStyle = '#734a3b38';
+          c.beginPath();
+          c.ellipse(x, y, r * 3.7, r * 1.25, -.10, 0, TAU);
+          c.stroke();
+        }
+      }
+    });
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(.88, .84);
+    return tex;
+  }
+
+  function waterPaint() {
+    const tex = painted(128, 256, (c, w, h) => {
+      const edge = c.createLinearGradient(0, 0, w, 0);
+      edge.addColorStop(0, '#90e5ed00');
+      edge.addColorStop(.12, '#90e5ed35');
+      edge.addColorStop(.48, '#a8eaffb5');
+      edge.addColorStop(.85, '#8fe7f473');
+      edge.addColorStop(1, '#8fe7f400');
+      c.fillStyle = edge;
+      c.fillRect(0, 0, w, h);
+      for (let i = 0; i < 85; i++) {
+        const x = range(6, w - 6);
+        const y = range(0, h);
+        const l = range(8, 49);
+        const a = range(.5, 2.3);
+        c.fillStyle = i % 3 ? '#dbfaff60' : '#e5fbffab';
+        c.fillRect(x, y, a, l);
+        if (y + l > h) c.fillRect(x, y - h, a, l);
+      }
+    });
+    tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  }
+
+  const aoTex = painted(128, 128, (c, w, h) => {
+    const g = c.createRadialGradient(w / 2, h / 2, 7, w / 2, h / 2, 62);
+    g.addColorStop(0, 'rgba(21,23,47,.76)');
+    g.addColorStop(.43, 'rgba(30,33,57,.43)');
+    g.addColorStop(1, 'rgba(33,38,62,0)');
+    c.fillStyle = g;
+    c.fillRect(0, 0, w, h);
+  });
+
+  const glowTex = painted(64, 64, (c, w, h) => {
+    const g = c.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, 31);
+    g.addColorStop(0, '#fff');
+    g.addColorStop(.14, '#ffffffac');
+    g.addColorStop(.38, '#ffffff37');
+    g.addColorStop(1, '#ffffff00');
+    c.fillStyle = g;
+    c.fillRect(0, 0, w, h);
+  });
+
+  const stoneMap = stonePaint();
+  const woodMap = timberPaint();
+  const waterMap = waterPaint();
+
+  const matte = (color, roughness = .84, map = null) =>
+    new THREE.MeshStandardMaterial({ color, roughness, map, envMapIntensity: .46 });
+
+  const glaze = (color, params = {}) => new THREE.MeshPhysicalMaterial({
+    color, roughness: .39, clearcoat: .46, clearcoatRoughness: .15,
+    envMapIntensity: .68, ...params
+  });
+
+  const metal = (color, roughness = .32) => new THREE.MeshStandardMaterial({
+    color, roughness, metalness: .76, envMapIntensity: .92
+  });
+
+  const M = {
+    floor: matte(0x394460),
+    plinth: glaze(0x4d567b, { roughness: .49 }),
+    trim: metal(0xa5a5b8, .44),
+    bankDark: matte(0x596688, .92, stoneMap),
+    bankMid: matte(0x707c9f, .88, stoneMap),
+    bankTop: matte(0xa9abc4, .86, stoneMap),
+    rear: matte(0x838fb3, .88, stoneMap),
+    pebbles: [0x777b9c, 0x8b97b4, 0xa4a4ba, 0x656e8c].map(c => matte(c, .90, stoneMap)),
+    bridge: [0xb5aec2, 0xc4bbce, 0xa7a7c0].map(c => glaze(c, { map: stoneMap })),
+    wood: matte(0x926359, .68, woodMap),
+    darkWood: matte(0x664756, .73, woodMap),
+    paleWood: matte(0xc38e6d, .66, woodMap),
+    keys: [0xc89266, 0xd7a372, 0xb88258, 0xd1a079, 0xb9826a]
+      .map(c => glaze(c, { map: woodMap, roughness: .53, clearcoat: .21 })),
+    tiles: [0x5d6c92, 0x697fa2, 0x858eac].map(c => glaze(c)),
+    roofEdge: glaze(0x9e9eb9),
+    copper: metal(0xc89368),
+    brightCopper: metal(0xeab27b, .28),
+    darkCopper: metal(0x9a6f60, .44),
+    bronze: metal(0x86a7aa, .40),
+    sand: matte(0x998b83, .96, stoneMap),
+    cord: matte(0x5f4e67),
+    waterBed: glaze(0x447285, { roughness: .27 }),
+    glassWater: new THREE.MeshPhysicalMaterial({
+      color: 0x97dbed, transmission: .86, thickness: .38, ior: 1.34,
+      roughness: .095, clearcoat: .63, envMapIntensity: .85, opacity: 1
+    }),
+    waterGuide: glaze(0x6ba8b9, { roughness: .21 }),
+    ripple: new THREE.MeshBasicMaterial({
+      color: 0xa2e6ec, transparent: true, opacity: .42, depthWrite: false
+    }),
+    moss: [0x627d7d, 0x798d8b, 0x849ca0].map(c => matte(c, .95)),
+    leaves: [0x719b98, 0x849eb2, 0x93a1bd].map(c => glaze(c, { roughness: .62 })),
+    bud: glaze(0xd3bfdc),
+    fur: glaze(0x786b80, { roughness: .58, clearcoat: .25 }),
+    belly: glaze(0xbda4a6, { roughness: .6, clearcoat: .24 }),
+    rabbit: glaze(0xf1e8da, { roughness: .57, clearcoat: .22 }),
+    pink: glaze(0xd9a5ad, { roughness: .62 }),
+    owl: glaze(0x817597, { roughness: .58 }),
+    owlWing: glaze(0x665f84),
+    owlFace: glaze(0xc7b7cb, { roughness: .57 }),
+    foot: glaze(0xb3877c),
+    ink: glaze(0x41374d, { roughness: .29 }),
+    scarf: matte(0x87abb2, .82, woodMap),
+    glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffca88).multiplyScalar(1.6) }),
+    drop: new THREE.MeshBasicMaterial({ color: 0xc1f5ff }),
+    paper: matte(0xe8d7bf, .9),
+    crateLining: matte(0x716881)
+  };
+
+  // Construction helpers. Extrusions and lathes use centred local anchors.
+  const sphere = new THREE.SphereGeometry(1, 20, 14);
+  const plane = new THREE.PlaneGeometry(1, 1);
+  function group(parent, x = 0, y = 0, z = 0) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    parent.add(g);
+    return g;
+  }
+
+  function mesh(parent, geo, mat, x = 0, y = 0, z = 0, shadow = true) {
+    const o = new THREE.Mesh(geo, mat);
+    o.position.set(x, y, z);
+    o.castShadow = shadow;
+    o.receiveShadow = shadow;
+    parent.add(o);
+    return o;
+  }
+
+  function blob(parent, mat, x, y, z, sx, sy, sz, shadow = true) {
+    const o = mesh(parent, sphere, mat, x, y, z, shadow);
+    o.scale.set(sx, sy, sz);
+    return o;
+  }
+
+  const bevelCache = new Map();
+  function rounded(w, h, d, r) {
+    const key = [w, h, d, r].join('/');
+    if (bevelCache.has(key)) return bevelCache.get(key);
+    const b = Math.min(r * .46, w * .2, h * .2, d * .28);
+    const x = w / 2 - b;
+    const y = h / 2 - b;
+    const k = Math.min(r, x * .78, y * .78);
+    const s = new THREE.Shape();
+    s.moveTo(-x + k, -y);
+    s.lineTo(x - k, -y);
+    s.quadraticCurveTo(x, -y, x, -y + k);
+    s.lineTo(x, y - k);
+    s.quadraticCurveTo(x, y, x - k, y);
+    s.lineTo(-x + k, y);
+    s.quadraticCurveTo(-x, y, -x, y - k);
+    s.lineTo(-x, -y + k);
+    s.quadraticCurveTo(-x, -y, -x + k, -y);
+    const geo = new THREE.ExtrudeGeometry(s, {
+      depth: d - 2 * b, steps: 1, curveSegments: 4,
+      bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelSegments: 3
+    });
+    geo.center();
+    bevelCache.set(key, geo);
+    return geo;
+  }
+
+  function box(parent, mat, x, y, z, w, h, d, r = .05) {
+    return mesh(parent, rounded(w, h, d, r), mat, x, y, z);
+  }
+
+  function cat(points, closed = false) {
+    return new THREE.CatmullRomCurve3(
+      points.map(p => p.isVector3 ? p : V(...p)), closed, 'centripetal'
+    );
+  }
+
+  function tube(parent, mat, curve, radius, steps = 32, sides = 9, closed = false) {
+    return mesh(parent, new THREE.TubeGeometry(curve, steps, radius, sides, closed), mat);
+  }
+
+  const up = V(0, 1, 0);
+  const forward = V(0, 0, 1);
+  function latheGeo(points, segments = 36) {
+    const path = new THREE.SplineCurve(points.map(p => new THREE.Vector2(...p)));
+    const samples = path.getPoints(points.length * 4);
+    for (const p of samples) p.x = Math.max(0, p.x);
+    const geo = new THREE.LatheGeometry(samples, segments);
+    geo.center();
+    return geo;
+  }
+
+  function vessel(parent, mat, x, y, z, profile, segments) {
+    return mesh(parent, latheGeo(profile, segments), mat, x, y, z);
+  }
+
+  function torus(parent, mat, x, y, z, r, t, axis = forward) {
+    const o = mesh(parent, new THREE.TorusGeometry(r, t, 9, 42), mat, x, y, z);
+    o.quaternion.setFromUnitVectors(forward, axis.clone().normalize());
+    return o;
+  }
+
+  function rod(parent, mat, a, b, r) {
+    const delta = b.clone().sub(a);
+    const l = delta.length();
+    const o = vessel(parent, mat, 0, 0, 0, [
+      [0, -l / 2], [.80 * r, -l / 2], [r, -l / 2 + r * .36],
+      [r, 0], [r, l / 2 - r * .36], [.80 * r, l / 2], [0, l / 2]
+    ], 18);
+    o.position.copy(a).lerp(b, .5);
+    o.quaternion.setFromUnitVectors(up, delta.normalize());
+    return o;
+  }
+
+  function beam(parent, mat, a, b, width, depth = width) {
+    const d = b.clone().sub(a);
+    const o = box(parent, mat, 0, 0, 0, width, d.length(), depth, .035);
+    o.position.copy(a).lerp(b, .5);
+    o.quaternion.setFromUnitVectors(up, d.normalize());
+    return o;
+  }
+
+  function contact(parent, x, y, z, w, d, strength = .75) {
+    const m = new THREE.MeshBasicMaterial({
+      map: aoTex, transparent: true, opacity: strength, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+    });
+    const o = mesh(parent, plane, m, x, y + .008, z, false);
+    o.rotation.x = -Math.PI / 2;
+    o.scale.set(w, d, 1);
+    return o;
+  }
+
+  function sprite(parent, color, size, opacity, x, y, z) {
+    const o = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color, transparent: true, opacity,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    o.position.set(x, y, z);
+    o.scale.set(size, size, 1);
+    parent.add(o);
+    return o;
+  }
+
+  function slab(parent, mat, cx, cy, cz, rx, rz, height, bevel, phase) {
+    const shape = new THREE.Shape();
+    const pts = [];
+    for (let i = 0; i < 16; i++) {
+      const a = i * TAU / 16;
+      const f = 1 + .044 * Math.cos(3 * a + phase) + .023 * Math.sin(5 * a);
+      pts.push(new THREE.Vector2(
+        (rx - bevel) * Math.cos(a) * f,
+        -(rz - bevel) * Math.sin(a) * f
+      ));
+    }
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const q = pts[(i + 1) % pts.length];
+      const prev = pts[(i + pts.length - 1) % pts.length];
+      if (!i) shape.moveTo((prev.x + p.x) / 2, (prev.y + p.y) / 2);
+      shape.quadraticCurveTo(p.x, p.y, (p.x + q.x) / 2, (p.y + q.y) / 2);
+    }
+    shape.closePath();
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth: height - 2 * bevel, bevelEnabled: true, steps: 1,
+      bevelSize: bevel, bevelThickness: bevel, bevelSegments: 5, curveSegments: 4
+    });
+    // Use a full-face atlas on caps, and repeating, texture-sized UVs at edges.
+    const p = g.attributes.position, uv = g.attributes.uv;
+    const capEnd = g.groups[0].count;
+    for (let i = 0; i < p.count; i++) {
+      if (i < capEnd) uv.setXY(i, .5 + p.getX(i) / (2 * rx), .5 + p.getY(i) / (2 * rz));
+      else uv.setXY(i, uv.getX(i) * .4, uv.getY(i) * .95);
+    }
+    g.center();
+    const o = mesh(parent, g, mat, cx, cy, cz);
+    o.rotation.x = -Math.PI / 2;
+    return o;
+  }
+
+  // The miniature's display base and the two layered banks.
+  const floor = mesh(scene, new THREE.PlaneGeometry(200, 200), M.floor, 0, -.75, 0, false);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  contact(scene, 0, -.75, 0, 18.8, 10.9, .71);
+
+  slab(world, M.plinth, 0, -.39, .02, 7.30, 3.93, .66, .23, .4);
+  slab(world, M.trim, 0, -.12, .02, 7.27, 3.90, .105, .037, .4);
+  slab(world, M.bankDark, 0, .015, .02, 7.18, 3.81, .27, .10, .4);
+  slab(world, M.waterBed, -.04, .159, .24, 2.84, 3.18, .13, .040, 1.7);
+  blob(world, M.glassWater, -.06, .224, .23, 2.73, .052, 3.04, false);
+
+  function bank(x, phase) {
+    const b = group(world, x, 0, 0);
+    contact(b, 0, .151, 0, 5.4, 6.05, .52);
+    slab(b, M.bankDark, 0, .52, -.03, 2.65, 2.98, .77, .24, phase);
+    slab(b, M.bankMid, -.03, .89, -.03, 2.56, 2.89, .62, .20, phase + .28);
+    slab(b, M.bankTop, .01, 1.17, -.07, 2.51, 2.83, .36, .14, phase + .46);
+    return b;
+  }
+  const left = bank(-4.20, .4);
+  const right = bank(4.24, 2.9);
+  const TOP = 1.35;
+
+  // Rear headwater: a single blue pocket with a spillway on each shoulder.
+  slab(world, M.bankDark, 0, .81, -2.92, 2.72, .87, 1.35, .25, 1.1);
+  slab(world, M.rear, 0, 1.65, -2.94, 2.55, .80, 1.24, .22, 1.2);
+  slab(world, M.bankTop, -.05, 2.20, -2.99, 2.42, .72, .40, .15, 1.3);
+  slab(world, M.waterBed, -.05, 2.40, -2.90, 1.99, .52, .135, .042, 1.3);
+  blob(world, M.glassWater, -.06, 2.478, -2.90, 1.90, .034, .48, false);
+  for (const [x, z, sx, sy, sz] of [
+    [-2.18, -3.06, .48, .28, .42], [2.18, -2.98, .44, .25, .37],
+    [-.65, -3.48, .48, .17, .22], [.59, -3.52, .58, .15, .20]
+  ]) {
+    blob(world, M.pebbles[2], x, 2.365, z, sx, sy, sz).rotation.y = range(-.5, .5);
+  }
+
+  const apron = group(world, 3.00, 0, 2.36);
+  slab(apron, M.bankMid, 0, .48, 0, .96, .68, .61, .20, .9);
+  slab(apron, M.bankTop, -.04, .735, -.02, .91, .64, .21, .08, 1.0);
+  slab(right, M.bridge[0], -1.08, 1.075, 2.09, .43, .31, .26, .085, 1.1);
+
+  // The two falls are individually sculpted sheets with flowing UVs.
+  // Droplets accelerate down the sheets; splash sparks bounce in short arcs.
+  const animatedFalls = [];
+  const rings = [];
+  const spillCurves = [
+    cat([[-1.45, 2.48, -2.54], [-1.47, 2.39, -2.25], [-1.43, 1.91, -2.11],
+         [-1.30, 1.03, -1.97], [-1.13, .29, -1.73]]),
+    cat([[1.22, 2.48, -2.52], [1.22, 2.39, -2.28], [1.12, 1.87, -2.15],
+         [1.02, 1.04, -2.05], [.90, .29, -1.90]])
+  ];
+
+  function fallingSheet(curve, width, id) {
+    const pos = [], uv = [], idx = [];
+    const rows = 38, cols = 8;
+    for (let j = 0; j <= rows; j++) {
+      const t = j / rows;
+      const p = curve.getPoint(t);
+      const w = width * (.91 - .28 * Math.sin(Math.PI * t) + .23 * t);
+      for (let i = 0; i <= cols; i++) {
+        const u = i / cols;
+        const v = u - .5;
+        pos.push(p.x + v * w, p.y - .018 * Math.cos(v * TAU),
+                 p.z + .098 * Math.cos(v * Math.PI) + .023 * Math.sin(t * 22 + u * 9));
+        uv.push(u, t * 1.7);
+        if (j && i) {
+          const a = j * (cols + 1) + i;
+          idx.push(a, a - 1, a - cols - 2, a, a - cols - 2, a - cols - 1);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const tex = waterMap.clone();
+    tex.needsUpdate = true;
+    const mat = new THREE.MeshBasicMaterial({
+      color: id ? 0xa6e3ff : 0xbcf5ff,
+      map: tex, side: THREE.DoubleSide, transparent: true,
+      opacity: .78, depthWrite: false
+    });
+    mesh(world, geo, mat, 0, 0, 0, false);
+
+    const foot = curve.getPoint(1);
+    blob(world, M.waterGuide, foot.x, .272, foot.z, width * .72, .031, .28, false);
+    const drops = Array.from({ length: 10 }, (_, i) => ({
+      mesh: blob(world, M.drop, 0, 0, 0, .02, .055, .018, false),
+      phase: i / 10 + id * .17, side: range(-.34, .34), speed: range(.69, .94)
+    }));
+    const spray = Array.from({ length: 9 }, (_, i) => ({
+      mesh: sprite(world, i % 2 ? 0xb8ebff : 0xa2ddf1, .16, .64, 0, 0, 0),
+      phase: i / 9, vx: range(-.57, .57), vz: range(.08, .57), lift: range(.18, .46)
+    }));
+    for (let i = 0; i < 3; i++) {
+      const o = torus(world, M.ripple.clone(), foot.x, .287 + i * .002,
+                      foot.z, .34, .009, up);
+      o.castShadow = o.receiveShadow = false;
+      rings.push({ o, phase: i / 3 + id * .23, speed: .56 });
+    }
+    animatedFalls.push({ curve, tex, drops, spray, foot, width, id });
+  }
+  fallingSheet(spillCurves[0], .73, 0);
+  fallingSheet(spillCurves[1], .61, 1);
+
+  // Low pedestrian bridge: stone voussoirs over a real arch, with seated feet.
+  const bridge = group(world, 0, TOP, .04);
+  const bridgeDeck = x => .13 + .44 * (1 - (x / 2.66) ** 2);
+  for (const x of [-2.54, 2.54]) {
+    contact(bridge, x, .001, 0, 1.0, 1.18, .79);
+    box(bridge, M.bridge[2], x, .072, 0, .63, .18, 1.01, .087);
+    box(bridge, M.bridge[0], x, .148, 0, .54, .17, .93, .085);
+  }
+  for (let i = 0; i < 17; i++) {
+    const x = (i - 8) * .296;
+    const slope = -.88 * x / (2.66 * 2.66);
+    const stone = box(bridge, M.bridge[i % 3], x, bridgeDeck(x) + .015, 0,
+                      .312, .20, .87, .070);
+    stone.rotation.z = Math.atan(slope) + range(-.017, .017);
+  }
+  for (const z of [-.388, .388]) {
+    const arch = cat(Array.from({ length: 9 }, (_, i) => {
+      const x = (i - 4) * .635;
+      return [x, bridgeDeck(x) - .078, z];
+    }));
+    tube(bridge, M.bridge[2], arch, .091, 52, 11);
+    const handrail = cat(Array.from({ length: 9 }, (_, i) => {
+      const x = (i - 4) * .60;
+      return [x, bridgeDeck(x) + .24, z];
+    }));
+    tube(bridge, M.bridge[1], handrail, .040, 52, 9);
+    for (const x of [-2.39, -1.21, -.035, 1.20, 2.39]) {
+      const s = box(bridge, M.bridge[0], x, bridgeDeck(x) + .135, z,
+                    .115, .28, .121, .034);
+      s.rotation.z = range(-.037, .037);
+    }
+  }
+
+  function amberBulb(parent, x, y, z, size = 1) {
+    const b = group(parent, x, y, z);
+    blob(b, M.darkCopper, 0, .039 * size, 0, .031 * size, .027 * size, .031 * size);
+    blob(b, M.glow, 0, -.010 * size, 0, .043 * size, .055 * size, .043 * size, false);
+    const g = sprite(b, 0xffb875, .32 * size, .52, 0, 0, .015);
+    return { b, g };
+  }
+
+  const lampCurve = cat([
+    [-2.48, bridgeDeck(-2.48) + .11, .48],
+    [-1.41, bridgeDeck(-1.41) - .07, .53],
+    [0, bridgeDeck(0) - .19, .56],
+    [1.31, bridgeDeck(1.31) - .08, .52],
+    [2.48, bridgeDeck(2.48) + .12, .48]
+  ]);
+  tube(bridge, M.cord, lampCurve, .013, 48, 7);
+  const bridgeLights = [];
+  for (let i = 0; i < 11; i++) {
+    const p = lampCurve.getPointAt((i + .42) / 11);
+    bridgeLights.push(amberBulb(bridge, p.x, p.y - .047, p.z, .92));
+  }
+
+  // Open-backed construction on the left; low roof and a clear view of the axle.
+  function post(parent, x, z, height, mat = M.wood, base = 0) {
+    contact(parent, x, base, z, .57, .54, .79);
+    box(parent, M.bridge[2], x, base + .058, z, .27, .15, .27, .055);
+    const upright = box(parent, mat, x, base + height / 2 + .09, z,
+                        .17, height, .18, .038);
+    upright.rotation.z = range(-.018, .018);
+    return upright;
+  }
+
+  const shop = group(left, -.31, TOP, -.85);
+  const deckW = 3.36, deckD = 1.78;
+  box(shop, M.darkWood, 0, .055, 0, deckW, .15, deckD, .071);
+  for (let i = 0; i < 10; i++) {
+    const plank = box(shop, i % 3 === 0 ? M.paleWood : M.wood,
+                      (i - 4.5) * .323, .127, 0, .32, .078, 1.70, .025);
+    plank.rotation.y = range(-.013, .013);
+  }
+  for (const [x, z] of [[-1.47, -.71], [1.47, -.71], [-1.47, .63]]) {
+    post(shop, x, z, 1.72, M.wood, .16);
+  }
+  beam(shop, M.darkWood, V(-1.52, 1.83, -.71), V(1.52, 1.83, -.71), .15);
+  beam(shop, M.wood, V(-1.47, 1.39, -.71), V(-1.03, 1.91, -.71), .105);
+  beam(shop, M.wood, V(1.12, 1.89, -.71), V(1.48, 1.48, -.71), .105);
+  const shopRoof = box(shop, M.roofEdge, -.08, 1.94, -.18, 3.34, .16, 1.66, .066);
+  shopRoof.rotation.x = -.10;
+  for (let i = 0; i < 12; i++) {
+    const tile = box(shop, M.tiles[i % 3], (i - 5.5) * .273 - .08, 2.04, -.16,
+                     .277, .105, 1.69, .063);
+    tile.rotation.x = -.10 + range(-.015, .015);
+    tile.rotation.z = range(-.021, .021);
+  }
+  const enamelSign = box(shop, M.darkWood, -.66, 1.73, .60, .77, .24, .079, .054);
+  enamelSign.rotation.z = -.054;
+  const sign = painted(256, 80, (c, w, h) => {
+    c.fillStyle = '#695266';
+    c.fillRect(0, 0, w, h);
+    c.strokeStyle = '#d7ad8c';
+    c.lineWidth = 3;
+    c.strokeRect(9, 10, w - 18, h - 20);
+    c.fillStyle = '#f4d1a6';
+    c.font = 'bold 36px serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('磨 铃', w / 2, h / 2 + 2);
+  });
+  const plaque = mesh(shop, plane, new THREE.MeshBasicMaterial({ map: sign }),
+                      -.66, 1.73, .643, false);
+  plaque.scale.set(.69, .184, 1);
+  plaque.rotation.z = -.054;
+
+  // Rear-water branch, pitched gently towards the top paddles.
+  // The supply crosses behind the wheel face, leaving the belt legible.
+  const headFeed = cat([
+    [-1.87, 2.44, -2.84], [-2.22, 2.47, -2.72], [-2.42, 2.64, -2.22],
+    [-2.73, 3.47, -1.82]
+  ]);
+  // A small raised cistern provides the actual gravity head for the wheel.
+  // It is part of the common rear source, not a pump in the downstream pipe.
+  slab(world, M.rear, -2.67, 2.42, -2.36, .73, .66, 1.35, .23, .4);
+  slab(world, M.bankTop, -2.66, 3.13, -2.35, .67, .56, .28, .105, .4);
+  slab(world, M.waterBed, -2.65, 3.29, -2.35, .52, .42, .105, .040, .4);
+  blob(world, M.glassWater, -2.65, 3.351, -2.35, .45, .026, .35, false);
+
+  // One elevated source splits: overflow down to the twin lips, and a
+  // separate open run to the left wheel. Both branches fall by gravity.
+  const overflow = cat([
+    [-2.44, 3.34, -2.22], [-2.21, 3.25, -2.29], [-2.01, 2.87, -2.49],
+    [-1.89, 2.49, -2.70]
+  ]);
+  tube(world, M.waterGuide, overflow, .052, 28, 8);
+  const flume = cat([
+    [-2.87, 3.34, -2.10], [-3.02, 3.31, -1.65], [-3.04, 3.29, -.68],
+    [-3.21, 3.26, .28], [-3.24, 3.23, .91], [-3.32, 3.19, 1.19]
+  ]);
+  function offsetCurve(curve, dx, dy, dz) {
+    return cat(Array.from({ length: 12 }, (_, i) => {
+      const p = curve.getPoint(i / 11);
+      return p.add(V(dx, dy, dz));
+    }));
+  }
+  tube(world, M.darkWood, offsetCurve(flume, 0, -.045, 0), .12, 45, 10);
+  for (const dx of [-.104, .104]) {
+    tube(world, M.paleWood, offsetCurve(flume, dx, .012, 0), .032, 45, 8);
+  }
+  tube(world, M.waterGuide, offsetCurve(flume, 0, .062, 0), .059, 44, 9);
+  for (const u of [.31, .66]) {
+    const p = flume.getPoint(u);
+    beam(world, M.wood, V(p.x, 1.38, p.z), V(p.x, p.y - .07, p.z), .116);
+  }
+
+  const wheelAt = V(-3.68, 2.49, 1.23);
+  const discAt = V(-5.08, 2.10, 1.31);
+  const WHEEL_R = .72;
+  const wheelFrame = group(world, wheelAt.x, TOP, wheelAt.z);
+  for (const dz of [-.47, .42]) {
+    contact(wheelFrame, 0, 0, dz, .73, .46, .68);
+    box(wheelFrame, M.bridge[2], 0, .077, dz, .48, .19, .27, .055);
+    beam(wheelFrame, M.darkWood, V(-.17, .13, dz), V(0, 1.10, dz), .115);
+    beam(wheelFrame, M.wood, V(.17, .13, dz), V(0, 1.10, dz), .115);
+    box(wheelFrame, M.bronze, 0, 1.14, dz, .26, .22, .13, .045);
+  }
+  const wheel = group(world, wheelAt.x, wheelAt.y, wheelAt.z);
+  for (const dz of [-.105, .105]) {
+    torus(wheel, M.wood, 0, 0, dz, WHEEL_R - .045, .056);
+    torus(wheel, M.bronze, 0, 0, dz + .018, WHEEL_R - .030, .022);
+  }
+  for (let i = 0; i < 10; i++) {
+    const arm = group(wheel);
+    arm.rotation.z = i * TAU / 10;
+    box(arm, i % 3 === 0 ? M.paleWood : M.wood, 0, .36, 0,
+        .082, .57, .12, .029);
+    const paddle = box(arm, M.paleWood, 0, .714, 0, .154, .112, .33, .049);
+    paddle.rotation.z = .25;
+    blob(arm, M.darkCopper, 0, .666, .139, .030, .030, .021);
+  }
+  rod(wheel, M.brightCopper, V(0, 0, -.55), V(0, 0, .51), .087);
+  torus(wheel, M.copper, 0, 0, .18, .15, .033);
+  blob(wheel, M.bronze, 0, 0, .45, .11, .11, .071);
+
+  const discStand = group(world, discAt.x, TOP, discAt.z);
+  contact(discStand, 0, 0, 0, .89, .83, .76);
+  box(discStand, M.darkWood, 0, .095, -.13, .65, .21, .66, .058);
+  box(discStand, M.wood, 0, .38, -.23, .25, .61, .24, .051);
+  box(discStand, M.bronze, 0, .736, -.17, .27, .22, .18, .052);
+
+  const disc = group(world, discAt.x, discAt.y, discAt.z);
+  const abrasive = vessel(disc, M.sand, 0, 0, 0, [
+    [0, -.087], [.25, -.087], [.37, -.073], [.411, -.025],
+    [.411, .024], [.381, .069], [.28, .087], [0, .087]
+  ], 48);
+  abrasive.rotation.x = Math.PI / 2;
+  torus(disc, M.darkCopper, 0, 0, -.059, .367, .021);
+  torus(disc, M.paleWood, 0, 0, .083, .294, .008);
+  torus(disc, M.sand, 0, 0, .086, .180, .007);
+  rod(disc, M.brightCopper, V(0, 0, -.44), V(0, 0, .143), .066);
+  blob(disc, M.bronze, 0, 0, .095, .115, .115, .041);
+  for (let i = 0; i < 4; i++) {
+    const a = i * TAU / 4 + .31;
+    blob(disc, M.copper, .087 * Math.cos(a), .087 * Math.sin(a), .125,
+         .017, .017, .013);
+  }
+
+  // Equal pulleys: a continuous open belt and witness stitches moving with it.
+  const beltZ = .93;
+  const p1 = V(wheelAt.x, wheelAt.y, beltZ);
+  const p2 = V(discAt.x, discAt.y, beltZ);
+  const pulleyR = .181;
+  function pulley(parent, z) {
+    for (const off of [-.042, .042]) {
+      torus(parent, M.copper, 0, 0, z + off, pulleyR - .013, .029);
+    }
+    const hub = vessel(parent, M.darkCopper, 0, 0, z, [
+      [0, -.047], [.13, -.047], [.153, -.035], [.153, .035], [.13, .047], [0, .047]
+    ], 32);
+    hub.rotation.x = Math.PI / 2;
+  }
+  pulley(wheel, beltZ - wheelAt.z);
+  pulley(disc, beltZ - discAt.z);
+  const beltDir = p2.clone().sub(p1).normalize();
+  const beltNormal = V(-beltDir.y, beltDir.x, 0);
+  const beltLine = p1.distanceTo(p2);
+  const halfPulley = Math.PI * pulleyR;
+  const beltLength = 2 * (beltLine + halfPulley);
+
+  function beltPoint(t, v = new THREE.Vector3()) {
+    let s = fract(t) * beltLength;
+    if (s <= beltLine) {
+      return v.copy(p1).addScaledVector(beltDir, s).addScaledVector(beltNormal, pulleyR);
+    }
+    s -= beltLine;
+    if (s <= halfPulley) {
+      const a = s / pulleyR;
+      return v.copy(p2).addScaledVector(beltNormal, Math.cos(a) * pulleyR)
+        .addScaledVector(beltDir, Math.sin(a) * pulleyR);
+    }
+    s -= halfPulley;
+    if (s <= beltLine) {
+      return v.copy(p2).addScaledVector(beltDir, -s).addScaledVector(beltNormal, -pulleyR);
+    }
+    s -= beltLine;
+    const a = s / pulleyR;
+    return v.copy(p1).addScaledVector(beltNormal, -Math.cos(a) * pulleyR)
+      .addScaledVector(beltDir, -Math.sin(a) * pulleyR);
+  }
+  const beltPath = new THREE.Curve();
+  beltPath.getPoint = beltPoint;
+  tube(world, M.cord, beltPath, .020, 108, 8, true);
+  const stitches = Array.from({ length: 8 }, () =>
+    blob(world, M.paleWood, 0, 0, 0, .016, .016, .010, false)
+  );
+
+  const wheelJet = cat([
+    [-3.32, 3.245, 1.19], [-3.30, 3.20, 1.27],
+    [-3.17, 3.03, 1.29], [-3.10, 2.85, 1.29]
+  ]);
+  tube(world, M.waterGuide, wheelJet, .042, 18, 7);
+  const runoff = cat([
+    [-3.41, 2.36, 1.34], [-3.56, 2.09, 1.48],
+    [-3.75, 1.86, 1.62], [-3.56, 1.71, 1.74]
+  ]);
+  const wheelDrops = Array.from({ length: 12 }, () =>
+    blob(world, M.drop, 0, 0, 0, .023, .050, .021, false)
+  );
+
+  // Catch trough and a continuously descending pipe mounted on rock.
+  const catchTray = group(world, -3.69, 1.59, 1.76);
+  box(catchTray, M.darkCopper, 0, 0, 0, 1.17, .16, .62, .070);
+  box(catchTray, M.waterGuide, 0, .081, 0, .99, .032, .49, .025);
+  for (const z of [-.279, .279]) {
+    box(catchTray, M.bronze, 0, .108, z, 1.13, .096, .074, .028);
+  }
+  for (const x of [-.558, .558]) {
+    box(catchTray, M.bronze, x, .104, 0, .072, .094, .52, .027);
+  }
+  for (const x of [-.40, .40]) {
+    box(catchTray, M.bridge[2], x, -.15, 0, .21, .24, .39, .063);
+  }
+
+  const pipe = cat([
+    [-3.16, 1.65, 1.84], [-2.89, 1.62, 2.13], [-2.41, 1.58, 2.21],
+    [-1.65, 1.54, 2.13], [-.56, 1.51, 2.05], [.63, 1.485, 2.14],
+    [1.69, 1.46, 2.23], [2.30, 1.43, 2.34], [2.69, 1.405, 2.36],
+    [2.82, 1.37, 2.39]
+  ]);
+  function subCurve(c, a, b) {
+    return cat(Array.from({ length: 9 }, (_, i) => c.getPoint(mix(a, b, i / 8))));
+  }
+  tube(world, M.darkCopper, subCurve(pipe, 0, .51), .083, 46, 11);
+  tube(world, M.darkCopper, subCurve(pipe, .66, 1), .083, 41, 11);
+  const sightWater = tube(world, M.waterGuide, subCurve(pipe, .51, .66), .061, 17, 10);
+  sightWater.castShadow = false;
+  tube(world, M.glassWater, subCurve(pipe, .505, .665), .081, 18, 12).castShadow = false;
+  for (const t of [.02, .12, .24, .39, .51, .66, .79, .91, .99]) {
+    const p = pipe.getPoint(t);
+    torus(world, t === .51 || t === .66 ? M.brightCopper : M.bronze,
+          p.x, p.y, p.z, .084, .021, pipe.getTangent(t));
+  }
+  for (const [t, backY, backZ] of [[.15, 1.28, 1.88], [.30, 1.26, 1.70],
+                                    [.75, .80, 2.38], [.91, .84, 2.35]]) {
+    const p = pipe.getPoint(t);
+    rod(world, M.bronze, V(p.x, backY, backZ), p, .029);
+  }
+  const sightDots = Array.from({ length: 5 }, () =>
+    blob(world, M.drop, 0, 0, 0, .029, .020, .023, false)
+  );
+
+  // Right pavilion: framed at the corners, open straight through the front.
+  const pavilion = group(right, .19, TOP, -.32);
+  box(pavilion, M.bridge[2], 0, .069, 0, 3.13, .22, 2.40, .105);
+  box(pavilion, M.darkWood, 0, .182, 0, 2.99, .115, 2.24, .063);
+  for (let i = 0; i < 9; i++) {
+    box(pavilion, i % 3 ? M.wood : M.paleWood,
+        (i - 4) * .325, .233, 0, .318, .060, 2.20, .032);
+  }
+  for (const x of [-1.30, 1.30]) {
+    for (const z of [-.86, .86]) post(pavilion, x, z, 1.74, M.darkWood, .25);
+  }
+  const roofBase = 2.11;
+  for (const z of [-.97, .97]) {
+    box(pavilion, M.wood, 0, roofBase - .06, z, 3.09, .15, .17, .040);
+    for (const x of [-1.29, 1.29]) {
+      beam(pavilion, M.paleWood, V(x, 1.68, z * .89),
+           V(x - Math.sign(x) * .31, 2.02, z * .89), .095);
+    }
+  }
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 11; i++) {
+      const x = (i - 5) * .292;
+      const roofTile = box(pavilion, M.tiles[(i + (side > 0 ? 1 : 0)) % 3],
+                           x, 2.30, .568 * side, .303, .12, 1.33, .064);
+      roofTile.rotation.x = side * .36 + range(-.012, .012);
+      roofTile.rotation.z = range(-.016, .016);
+    }
+  }
+  const ridge = cat([
+    [-1.69, 2.56, 0], [-1.50, 2.51, 0], [-.78, 2.522, 0],
+    [.35, 2.526, 0], [1.50, 2.51, 0], [1.68, 2.56, 0]
+  ]);
+  tube(pavilion, M.roofEdge, ridge, .066, 40, 10);
+
+  // Staggered wooden tongues: suspended separately, not bell-shaped.
+  const instrument = group(world, 4.48, 2.60, 1.01);
+  const noteXs = [-.72, -.36, 0, .36, .72];
+  const lengths = [.59, .53, .46, .40, .35];
+  const tongues = [], mallets = [];
+  box(instrument, M.darkWood, 0, .16, -.11, 2.04, .146, .15, .05);
+  for (const x of [-.96, .96]) {
+    beam(world, M.wood,
+         V(instrument.position.x + x, 1.55, .84),
+         V(instrument.position.x + x, 2.74, .90), .104);
+  }
+  const camAxisY = -.045, camAxisZ = .412;
+  rod(instrument, M.bronze, V(-.99, camAxisY, camAxisZ), V(.91, camAxisY, camAxisZ), .033);
+  for (let i = 0; i < noteXs.length; i++) {
+    const x = noteXs[i], l = lengths[i];
+    const hanging = group(instrument, x, .099, 0);
+    for (const dx of [-.057, .057]) {
+      tube(hanging, M.cord, cat([
+        [dx, .036, -.043], [dx + .007, -.013, -.015],
+        [dx, -.063, .031], [dx, -.099, .033]
+      ]), .009, 10, 6);
+    }
+    box(hanging, M.keys[i], 0, -.10 - l / 2, .016, .262, l, .085, .059);
+    for (const dx of [-.057, .057]) {
+      blob(hanging, M.bronze, dx, -.118, .058, .017, .020, .009);
+    }
+    tongues.push(hanging);
+
+    const arm = group(instrument, x, camAxisY, camAxisZ);
+    const down = l * .60 + .052;
+    beam(arm, M.paleWood, V(0, 0, 0), V(0, -down, -.122), .028, .031);
+    blob(arm, M.darkWood, 0, -down, -.122, .045, .044, .039);
+    torus(instrument, M.brightCopper, x, camAxisY, camAxisZ, .049, .012, V(1, 0, 0));
+    mallets.push(arm);
+  }
+
+  // Below the pavilion floor, so the waste water never needs to climb.
+  const bucketBase = group(apron, -.14, .815, .03);
+  contact(bucketBase, 0, .024, 0, .74, .55, .67);
+  for (const z of [-.234, .234]) {
+    box(bucketBase, M.bronze, 0, .134, z, .145, .289, .11, .034);
+  }
+  rod(bucketBase, M.brightCopper, V(0, .264, -.30), V(0, .264, .30), .028);
+  const bucket = group(bucketBase, 0, .264, 0);
+  vessel(bucket, M.copper, 0, .027, 0, [
+    [0, -.177], [.12, -.174], [.169, -.153], [.213, -.071], [.239, .104],
+    [.246, .141], [.234, .155], [.209, .145], [.205, .106],
+    [.177, -.065], [.126, -.130], [0, -.131]
+  ]);
+  torus(bucket, M.brightCopper, 0, .178, 0, .226, .016, up);
+  torus(bucket, M.bronze, 0, -.081, 0, .189, .017, up);
+  const fill = blob(bucket, M.waterGuide, 0, -.082, 0, .132, .012, .132, false);
+  const lip = V(.218, .162, .006);
+  const crankTip = V(.26, .012, -.083);
+  beam(bucket, M.brightCopper, V(0, 0, -.083), crankTip, .036);
+
+  const camOrigin = V(3.33, 2.555, 1.422);
+  const rocker = group(world, camOrigin.x, camOrigin.y, camOrigin.z);
+  box(rocker, M.bronze, 0, -.115, 0, .075, .25, .060, .029);
+  blob(rocker, M.brightCopper, 0, -.233, 0, .042, .044, .038);
+  const linkTip = V(0, -.233, 0);
+  const link = box(world, M.darkCopper, 0, 0, 0, .033, 1, .032, .014);
+  const pan = group(world, 3.24, .895, 2.52);
+  blob(pan, M.glassWater, 0, 0, 0, .245, .025, .159, false);
+  const panRipples = torus(pan, M.ripple.clone(), 0, .031, 0, .110, .007, up);
+  panRipples.castShadow = false;
+
+  const inputDrops = Array.from({ length: 4 }, () =>
+    blob(world, M.drop, 0, 0, 0, .018, .048, .018, false)
+  );
+  const dumpDrops = Array.from({ length: 9 }, () =>
+    blob(world, M.drop, 0, 0, 0, .026, .049, .025, false)
+  );
+  const outlet = pipe.getPoint(1);
+  const bucketLipWorld = new THREE.Vector3();
+  const linkA = new THREE.Vector3();
+  const linkB = new THREE.Vector3();
+  const linkD = new THREE.Vector3();
+
+  // Small workshop objects. Bells appear only in the workshop.
+  const bellProfile = [
+    [0, -.098], [.082, -.095], [.116, -.077], [.121, -.057],
+    [.095, -.042], [.081, .002], [.062, .071], [.038, .092],
+    [.015, .098], [0, .099]
+  ];
+  function bell(parent, x, y, z, size = 1) {
+    const g = group(parent, x, y, z);
+    g.scale.setScalar(size);
+    vessel(g, M.brightCopper, 0, 0, 0, bellProfile);
+    torus(g, M.copper, 0, -.072, 0, .116, .012, up);
+    torus(g, M.brightCopper, 0, .111, 0, .031, .009);
+    blob(g, M.darkCopper, 0, -.102, 0, .030, .025, .029);
+    return g;
+  }
+
+  const tray = group(shop, -.44, .201, .38);
+  tray.rotation.y = .11;
+  box(tray, M.paleWood, 0, 0, 0, .60, .10, .42, .045);
+  box(tray, M.crateLining, 0, .053, 0, .53, .029, .35, .035);
+  bell(tray, -.145, .158, .025, .86).rotation.z = -.18;
+  bell(tray, .143, .150, -.044, .76).rotation.z = .31;
+  const rag = box(shop, M.scarf, .88, .190, .49, .42, .065, .36, .076);
+  rag.rotation.y = -.26;
+  box(shop, M.paper, .71, .231, .40, .19, .017, .12, .016).rotation.y = -.49;
+
+  function lantern(parent, x, y, z) {
+    const l = group(parent, x, y, z);
+    torus(l, M.darkCopper, 0, .194, 0, .040, .013);
+    box(l, M.bronze, 0, .119, 0, .198, .061, .177, .035);
+    box(l, M.darkCopper, 0, -.126, 0, .18, .047, .16, .027);
+    blob(l, M.glow, 0, -.014, 0, .075, .096, .061, false);
+    for (const xx of [-.076, .076]) {
+      for (const zz of [-.054, .054]) {
+        rod(l, M.darkCopper, V(xx, -.106, zz), V(xx, .107, zz), .010);
+      }
+    }
+    sprite(l, 0xffb578, .55, .54, 0, -.012, .04);
+    const light = new THREE.PointLight(0xffbc85, 2.5, 2.5, 2);
+    light.position.set(0, -.08, .14);
+    l.add(light);
+    return l;
+  }
+  lantern(shop, -1.39, 1.55, .78).rotation.z = -.075;
+  lantern(pavilion, 1.32, 1.66, 1.04).rotation.z = .064;
+
+  // Three separate characters, each with a different task and motion.
+  function noseEye(parent, x, y, z, eyeWidth = .037, eyeHeight = .052) {
+    const e = blob(parent, M.ink, x, y, z, eyeWidth, eyeHeight, .029);
+    blob(e, M.rabbit, -.22, .31, .88, .24, .18, .15, false);
+    return e;
+  }
+
+  function sleepingEye(parent, x, y, z, scale = 1) {
+    const s = group(parent, x, y, z);
+    s.scale.setScalar(scale);
+    tube(s, M.ink, cat([[-.045, .006, 0], [-.018, -.012, .011],
+                       [.018, -.013, .013], [.046, .004, .002]]), .010, 12, 6);
+    return s;
+  }
+
+  const mole = group(world, -5.73, TOP, 1.65);
+  contact(mole, 0, 0, 0, .92, .71, .80);
+  mole.rotation.y = .62;
+  box(mole, M.bridge[1], -.035, .095, -.043, .57, .23, .48, .093);
+  const moleBody = group(mole, 0, .23, 0);
+  blob(moleBody, M.fur, 0, .292, -.04, .284, .304, .255);
+  blob(moleBody, M.belly, .032, .265, .172, .200, .208, .104);
+  blob(moleBody, M.foot, -.15, .039, .139, .111, .073, .121);
+  blob(moleBody, M.foot, .145, .041, .152, .104, .072, .115);
+  const moleHead = group(moleBody, .027, .542, .031);
+  blob(moleHead, M.fur, 0, .065, 0, .273, .225, .232);
+  blob(moleHead, M.belly, .041, -.026, .194, .164, .111, .107);
+  blob(moleHead, M.pink, .073, -.028, .284, .063, .043, .043);
+  noseEye(moleHead, -.100, .083, .209, .028, .039);
+  noseEye(moleHead, .158, .078, .182, .027, .038);
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 2; i++) {
+      tube(moleHead, M.belly, cat([
+        [side * .097 + .025, -.021 - .027 * i, .276],
+        [side * .156 + .025, -.018 - .029 * i, .274],
+        [side * .188 + .022, -.012 - .034 * i, .261],
+        [side * .205 + .021, -.015 - .038 * i, .249]
+      ]), .005, 8, 5);
+    }
+  }
+  const apronFront = blob(moleBody, M.scarf, -.002, .221, .239, .146, .147, .041);
+  apronFront.rotation.z = -.09;
+  const polish = group(world, discAt.x - .305, discAt.y - .088, discAt.z + .184);
+  const workBell = bell(polish, 0, 0, 0, 1.04);
+  workBell.rotation.set(.81, .06, -.59);
+  const hand1 = blob(world, M.fur, -5.53, 2.005, 1.55, .142, .088, .088);
+  const hand2 = blob(world, M.belly, -5.53, 1.964, 1.40, .124, .074, .075);
+  hand1.rotation.z = .23;
+  hand2.rotation.z = .38;
+  const dust = Array.from({ length: 5 }, (_, i) =>
+    sprite(world, i % 2 ? 0xf8d3a1 : 0xf2c4a0, .105, .27, 0, 0, 0)
+  );
+
+  const rabbit = group(world, 5.70, 1.61, .92);
+  rabbit.rotation.y = -.50;
+  contact(rabbit, 0, .001, 0, .84, .61, .80);
+  const rabbitBody = group(rabbit);
+  blob(rabbitBody, M.rabbit, 0, .283, -.038, .239, .294, .210);
+  blob(rabbitBody, M.rabbit, .18, .193, -.157, .116, .115, .117);
+  blob(rabbitBody, M.rabbit, -.133, .061, .126, .112, .065, .145);
+  blob(rabbitBody, M.rabbit, .138, .061, .126, .112, .065, .145);
+  const rabbitHead = group(rabbitBody, -.013, .562, .031);
+  blob(rabbitHead, M.rabbit, 0, 0, 0, .239, .221, .212);
+  for (const side of [-1, 1]) {
+    const ear = group(rabbitHead, side * .132, .151, -.030 + side * .012);
+    ear.rotation.z = side === 1 ? -.19 : .28;
+    blob(ear, M.rabbit, 0, .185, 0, .093, .228, .070);
+    blob(ear, M.pink, 0, .190, .045, .053, .161, .030);
+  }
+  noseEye(rabbitHead, -.091, .009, .186, .032, .045);
+  noseEye(rabbitHead, .103, .006, .178, .032, .044);
+  blob(rabbitHead, M.pink, -.006, -.062, .204, .037, .025, .024);
+  for (const x of [-.145, .143]) {
+    blob(rabbitHead, M.pink, x, -.070, .164, .044, .022, .016);
+  }
+  blob(rabbitBody, M.scarf, 0, .427, 0, .205, .046, .180);
+  const rabbitArm = group(rabbitBody, -.142, .370, .120);
+  blob(rabbitArm, M.rabbit, -.061, -.052, .018, .111, .075, .071);
+  const tester = group(world);
+  const testerShaft = box(tester, M.paleWood, 0, 0, 0, .022, 1, .025, .010);
+  const testerHead = blob(tester, M.pink, 0, 0, 0, .047, .043, .041);
+  const testerHandWorld = new THREE.Vector3();
+  const testerEnd = new THREE.Vector3();
+  const testerDelta = new THREE.Vector3();
+
+  const perch = group(world, 6.11, TOP, -.95);
+  contact(perch, 0, 0, 0, .85, .79, .76);
+  slab(perch, M.rear, 0, .25, 0, .45, .42, .52, .13, 2);
+  slab(perch, M.bridge[2], 0, .545, .015, .42, .36, .16, .074, 2);
+  const owl = group(perch, -.016, .608, .045);
+  owl.rotation.y = -.18;
+  blob(owl, M.owl, 0, .260, 0, .252, .269, .213);
+  blob(owl, M.owlFace, 0, .199, .147, .162, .153, .095);
+  for (const side of [-1, 1]) {
+    const wing = blob(owl, M.owlWing, side * .205, .226, -.014, .098, .180, .128);
+    wing.rotation.z = side * .20;
+    blob(owl, M.foot, side * .104, .034, .093, .077, .044, .084);
+  }
+  const owlHead = group(owl, 0, .406, .016);
+  blob(owlHead, M.owl, 0, .047, 0, .244, .189, .194);
+  const owlEyes = [], owlLids = [];
+  for (const side of [-1, 1]) {
+    const tuft = blob(owlHead, M.owlWing, side * .147, .175, -.024, .077, .101, .073);
+    tuft.rotation.z = -side * .39;
+    blob(owlHead, M.owlFace, side * .092, .034, .147, .113, .111, .058);
+    owlEyes.push(noseEye(owlHead, side * .091, .039, .197, .039, .051));
+    owlLids.push(sleepingEye(owlHead, side * .091, .035, .221, .83));
+  }
+  blob(owlHead, M.copper, 0, -.020, .197, .039, .045, .048);
+
+  // Plant clusters and tide-polished stones avoid the working surfaces.
+  const reeds = [];
+  function plant(x, y, z, k, count) {
+    const cluster = group(world, x, y, z);
+    contact(cluster, 0, .002, 0, .57 * k, .48 * k, .48);
+    for (let i = 0; i < count; i++) {
+      const a = i * TAU / count + range(-.4, .4);
+      const f = range(.71, 1.1) * k;
+      const stem = group(cluster, Math.cos(a) * .06, 0, Math.sin(a) * .065);
+      stem.rotation.y = a;
+      const c = cat([[0, -.02, 0], [.017 * f, .112 * f, 0],
+                     [.073 * f, .24 * f, .009], [.12 * f, .32 * f, .015]]);
+      tube(stem, M.moss[i % 3], c, .014 * f, 12, 6);
+      const leaf = blob(stem, M.leaves[i % 3], .09 * f, .218 * f, 0,
+                        .043 * f, .124 * f, .028 * f);
+      leaf.rotation.z = -.52;
+      if (i === 0) {
+        blob(stem, M.bud, .122 * f, .327 * f, .015,
+             .034 * f, .053 * f, .035 * f);
+      }
+      reeds.push({ stem, phase: x * .71 + z * .33 + i * .82 });
+    }
+  }
+  for (const [x, y, z, k, n] of [
+    [-6.01, TOP, 2.08, .91, 3], [-5.43, TOP, 2.42, .68, 3],
+    [-3.73, TOP, 2.39, .83, 3], [-2.38, TOP, -.57, .75, 2],
+    [2.63, TOP, -.61, .83, 3], [5.89, TOP, 1.57, .86, 3],
+    [5.20, TOP, 2.06, 1.10, 3], [3.58, .837, 2.60, .67, 2],
+    [-.89, .258, 2.77, .73, 2], [1.25, .248, 2.82, .63, 2],
+    [-1.98, 2.40, -3.14, .64, 2]
+  ]) plant(x, y, z, k, n);
+
+  function scatter(cx, y, cz, count, rx, rz) {
+    for (let i = 0; i < count; i++) {
+      const a = range(0, TAU);
+      const r = Math.sqrt(random());
+      const sx = range(.07, .163), sy = range(.040, .085), sz = range(.064, .132);
+      const o = blob(world, M.pebbles[i % 4], cx + r * rx * Math.cos(a),
+                     y + sy * .62, cz + r * rz * Math.sin(a), sx, sy, sz);
+      o.rotation.set(range(-.15, .15), a, range(-.18, .18));
+    }
+  }
+  scatter(-5.87, TOP, 1.98, 6, .45, .28);
+  scatter(-3.15, TOP, -.13, 5, .34, .32);
+  scatter(2.76, TOP, -.52, 5, .37, .25);
+  scatter(5.67, TOP, 1.81, 6, .49, .29);
+  scatter(-1.14, .230, 2.54, 8, .48, .31);
+  scatter(.91, .233, 2.65, 7, .55, .23);
+  scatter(-.02, .235, -1.19, 5, .47, .25);
+
+  const air = Array.from({ length: 13 }, (_, i) => {
+    const x = range(-6.2, 6.1), y = range(.74, 3.63), z = range(-2.75, 2.71);
+    const tint = i % 3 ? 0xb3d9ee : 0xffcb92;
+    return {
+      o: sprite(world, tint, range(.09, .16), .41, x, y, z),
+      x, y, z, phase: range(0, TAU)
+    };
+  });
+
+  // Handwritten orbit: two fingers pinch, one finger or mouse drags.
+  const camera = new THREE.PerspectiveCamera(34, 1, .10, 140);
+  const focus = V(0, 1.24, .04);
+  const home = { az: .285, pitch: .475, zoom: 1 };
+  const orbit = { ...home }, target = { ...home };
+  const pointers = new Map();
+  const mql = matchMedia('(prefers-reduced-motion: reduce)');
+  const corner = [];
+  for (const x of [-7.40, 7.40]) {
+    for (const y of [-.73, 3.96]) {
+      for (const z of [-3.96, 3.96]) corner.push(V(x, y, z).sub(focus));
+    }
+  }
+  const view = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const vertical = new THREE.Vector3();
+
+  function placeCamera() {
+    const cp = Math.cos(orbit.pitch);
+    view.set(Math.sin(orbit.az) * cp, Math.sin(orbit.pitch), Math.cos(orbit.az) * cp);
+    side.crossVectors(up, view).normalize();
+    vertical.crossVectors(view, side).normalize();
+    const ty = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const tx = ty * camera.aspect;
+    let d = 0;
+    for (const p of corner) {
+      const z = p.dot(view);
+      d = Math.max(d,
+        z + Math.abs(p.dot(side)) / (tx * .92),
+        z + Math.abs(p.dot(vertical)) / (ty * .86)
+      );
+    }
+    camera.position.copy(focus).addScaledVector(view, d * orbit.zoom);
+    camera.lookAt(focus);
+  }
+
+  function resize() {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    camera.updateProjectionMatrix();
+    placeCamera();
+  }
+  window.addEventListener('resize', resize, { passive: true });
+  resize();
+
+  function gesture() {
+    const p = Array.from(pointers.values());
+    if (!p.length) return null;
+    if (p.length === 1) return { x: p[0].x, y: p[0].y, distance: 0 };
+    return {
+      x: (p[0].x + p[1].x) / 2,
+      y: (p[0].y + p[1].y) / 2,
+      distance: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y)
+    };
+  }
+
+  function setZoom(z) {
+    target.zoom = clamp(z, .62, 1.58);
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    const a = gesture();
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const b = gesture();
+    target.az -= (b.x - a.x) * .0054;
+    target.pitch = clamp(target.pitch + (b.y - a.y) * .0041, .22, 1.04);
+    if (a.distance > 10 && b.distance > 10) {
+      setZoom(target.zoom * a.distance / b.distance);
+    }
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(type, e => pointers.delete(e.pointerId));
+  }
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 200 : 1);
+    setZoom(target.zoom * Math.exp(clamp(px, -260, 260) * .0014));
+  }, { passive: false });
+  function resetView() {
+    Object.assign(target, home);
+    orbit.az = home.az + Math.atan2(Math.sin(orbit.az - home.az), Math.cos(orbit.az - home.az));
+  }
+  canvas.addEventListener('dblclick', resetView);
+  document.querySelector('#reset').addEventListener('click', resetView);
+
+  // Web Audio is unlocked only by a deliberate click. Short, inharmonic
+  // upper partials give the corresponding animated bars a wooden attack.
+  const soundButton = document.querySelector('#sound');
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  let audio = null, bus = null, audible = false, toggling = false;
+  if (!AudioCtor) {
+    soundButton.disabled = true;
+    soundButton.title = '此浏览器不支持 Web Audio';
+  }
+  soundButton.addEventListener('click', async () => {
+    if (!AudioCtor || toggling) return;
+    toggling = true;
+    try {
+      if (!audio) {
+        audio = new AudioCtor();
+        bus = audio.createGain();
+        bus.gain.value = 0;
+        bus.connect(audio.destination);
+      }
+      if (!audible) await audio.resume();
+      audible = !audible;
+      const now = audio.currentTime;
+      bus.gain.cancelScheduledValues(now);
+      bus.gain.setTargetAtTime(audible ? .40 : 0, now, .018);
+      const text = audible ? '关闭木音片声音' : '开启木音片声音';
+      soundButton.title = text;
+      soundButton.setAttribute('aria-label', text);
+      soundButton.setAttribute('aria-pressed', String(audible));
+    } catch (error) {
+      console.warn('Web Audio:', error);
+    } finally {
+      toggling = false;
+    }
+  });
+
+  const pitches = [392, 440, 523.25, 587.33, 659.25];
+  function tap(note, strength, delay = 0) {
+    if (!audible || !audio || audio.state !== 'running') return;
+    const now = audio.currentTime + .009 + delay;
+    const f = pitches[note];
+    for (const [ratio, level, tail] of [[1, .17, .39], [3.93, .049, .102], [7.38, .016, .056]]) {
+      const osc = audio.createOscillator();
+      const env = audio.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f * ratio, now);
+      env.gain.setValueAtTime(.0001, now);
+      env.gain.exponentialRampToValueAtTime(level * strength, now + .004);
+      env.gain.exponentialRampToValueAtTime(.0001, now + tail);
+      osc.connect(env);
+      env.connect(bus);
+      osc.start(now);
+      osc.stop(now + tail + .015);
+      osc.onended = () => {
+        osc.disconnect();
+        env.disconnect();
+      };
+    }
+  }
+
+  // One hydraulic cycle: fill, tip, staggered strike, drain, damped return.
+  const CYCLE = 8.10;
+  const noteAt = [5.21, 5.39, 5.60, 5.77, 6.02];
+  const testAt = 2.74;
+  const wheelOmega = -.92;
+  const workPoint = V(discAt.x - .318, discAt.y - .075, discAt.z + .105);
+  let time = .05, stamp = 0;
+
+  function elapsedSince(phase, mark) {
+    return (phase - mark + CYCLE) % CYCLE;
+  }
+
+  function crossed(before, after, mark) {
+    return Math.floor((after - mark) / CYCLE) > Math.floor((before - mark) / CYCLE);
+  }
+
+  function animateWater(t, phase) {
+    for (const a of animatedFalls) {
+      a.tex.offset.y = -t * (.77 + a.id * .12);
+      for (const d of a.drops) {
+        const u = fract(t * d.speed + d.phase);
+        const f = .10 * u + .90 * u * u;
+        a.curve.getPoint(f, d.mesh.position);
+        d.mesh.position.x += d.side * a.width + .025 * Math.sin(u * TAU * 2);
+        d.mesh.position.z += .11;
+        d.mesh.scale.y = .020 + u * .069;
+      }
+      for (const s of a.spray) {
+        const k = fract(t * 1.17 + s.phase);
+        const jump = 4 * k * (1 - k);
+        s.mesh.position.set(a.foot.x + s.vx * k, .29 + s.lift * jump,
+                            a.foot.z + s.vz * k);
+        s.mesh.material.opacity = .67 * jump;
+        s.mesh.scale.setScalar(.10 + jump * .086);
+      }
+    }
+    for (const { o, phase: k, speed } of rings) {
+      const p = fract(t * speed + k);
+      o.scale.set(.40 + p * 2.05, .40 + p * 1.52, 1);
+      o.material.opacity = (1 - p) ** 1.65 * .52;
+    }
+    for (let i = 0; i < wheelDrops.length; i++) {
+      const onJet = i < 5;
+      const q = fract(t * (onJet ? 1.85 : 1.36) + i * .187);
+      (onJet ? wheelJet : runoff).getPoint(.23 * q + .77 * q * q, wheelDrops[i].position);
+      wheelDrops[i].position.z += .049 + .037 * Math.sin(i * 2.2);
+    }
+    for (let i = 0; i < sightDots.length; i++) {
+      const u = fract(t * .84 + i / sightDots.length);
+      pipe.getPoint(mix(.519, .654, u), sightDots[i].position);
+      sightDots[i].position.y += .017;
+      sightDots[i].position.z += .058;
+    }
+
+    const tilt = smooth(4.98, 5.37, phase) * (1 - smooth(6.17, 6.82, phase));
+    const settle = Math.max(0, phase - 6.70);
+    const bounce = phase > 6.70 ? .085 * Math.sin(settle * 23) * Math.exp(-settle * 6.8) : 0;
+    bucket.rotation.z = -1.19 * tilt + bounce;
+    rocker.rotation.x = -.51 * tilt + .4 * bounce;
+    const volume = clamp(phase / 4.99, 0, 1) * (1 - smooth(5.21, 5.93, phase));
+    fill.visible = volume > .025;
+    fill.position.y = mix(-.096, .139, Math.sqrt(volume));
+    fill.scale.set(mix(.128, .213, volume), .013, mix(.128, .213, volume));
+    fill.rotation.z = tilt * .59;
+
+    bucket.updateWorldMatrix(true, false);
+    rocker.updateWorldMatrix(true, false);
+    bucketLipWorld.copy(lip);
+    bucket.localToWorld(bucketLipWorld);
+    linkA.copy(crankTip);
+    bucket.localToWorld(linkA);
+    linkB.copy(linkTip);
+    rocker.localToWorld(linkB);
+    linkD.subVectors(linkB, linkA);
+    link.position.copy(linkA).lerp(linkB, .50);
+    link.scale.y = linkD.length();
+    link.quaternion.setFromUnitVectors(up, linkD.normalize());
+
+    for (let i = 0; i < inputDrops.length; i++) {
+      const d = inputDrops[i];
+      const q = fract(t * 3.16 + i / inputDrops.length);
+      d.position.copy(outlet);
+      d.position.x += .019 * q;
+      d.position.y -= (.095 + .10 * (1 - volume)) * q * q;
+      d.position.z += .027 * q;
+    }
+    for (let i = 0; i < dumpDrops.length; i++) {
+      const d = dumpDrops[i];
+      const envelope = smooth(5.18, 5.42, phase) * (1 - smooth(5.83, 6.18, phase));
+      const q = fract(t * 2.98 + i / dumpDrops.length);
+      d.visible = envelope > i * .083;
+      d.position.copy(bucketLipWorld);
+      d.position.x += q * .21 + .022 * Math.sin(i * 4);
+      d.position.y = mix(bucketLipWorld.y, .908, q * q);
+      d.position.z += .12 * q + .024 * Math.cos(i * 2.2);
+    }
+    const rippleTime = clamp((phase - 5.44) / .77, 0, 1);
+    panRipples.scale.set(1 + rippleTime, 1 + rippleTime * .42, 1);
+    panRipples.material.opacity = phase > 5.44 ? .52 * (1 - rippleTime) : 0;
+  }
+
+  function animateCharacters(t, phase) {
+    const breathe = Math.sin(t * 2.54) * .035;
+    moleBody.scale.set(1 - breathe * .5, 1 + breathe, 1 - breathe * .5);
+    moleHead.rotation.z = -.075 + .053 * Math.sin(t * 3.3);
+    moleHead.rotation.x = .065 + .047 * Math.sin(t * 2.65 + .2);
+    const rub = Math.sin(t * 3.1) * .036 + Math.sin(t * 6.2) * .008;
+    polish.position.y = discAt.y - .088 + rub;
+    polish.rotation.x = .10 * Math.sin(t * 3.1);
+    polish.rotation.z = .12 * Math.cos(t * 3.1);
+    hand1.position.y = 2.005 + rub * .89;
+    hand2.position.y = 1.964 + rub;
+    for (let i = 0; i < dust.length; i++) {
+      const k = fract(t * 1.42 + i * .19);
+      const o = dust[i];
+      o.position.copy(workPoint);
+      o.position.x -= .18 * k;
+      o.position.y += .13 * Math.sin(Math.PI * k) - .10 * k;
+      o.position.z += .16 * k + .024 * (i % 2);
+      o.material.opacity = .45 * Math.sin(k * Math.PI);
+    }
+
+    const test = smooth(testAt - .38, testAt, phase) * (1 - smooth(testAt, testAt + .44, phase));
+    const breath = Math.sin(t * 2.1 + 1.4) * .026;
+    rabbitBody.scale.set(1 - breath *.5, 1 + breath, 1 - breath *.5);
+    rabbitHead.rotation.z = -.105 - test * .115 + Math.sin(t * 1.3) * .043;
+    rabbitArm.rotation.x = -.42 * test;
+    rabbitArm.rotation.z = -.31 * test;
+    rabbitArm.updateWorldMatrix(true, false);
+    testerHandWorld.set(-.102, -.043, .041);
+    rabbitArm.localToWorld(testerHandWorld);
+    testerEnd.set(
+      mix(testerHandWorld.x - .161, instrument.position.x + noteXs[4] + .105, test),
+      mix(testerHandWorld.y + .245, instrument.position.y - .315, test),
+      mix(testerHandWorld.z + .037, instrument.position.z + .086, test)
+    );
+    testerHead.position.copy(testerEnd);
+    testerDelta.subVectors(testerEnd, testerHandWorld);
+    testerShaft.position.copy(testerHandWorld).lerp(testerEnd, .50);
+    testerShaft.scale.y = testerDelta.length();
+    testerShaft.quaternion.setFromUnitVectors(up, testerDelta.normalize());
+
+    owlHead.rotation.y = .13 * Math.sin(t * .75 + .78);
+    owlHead.rotation.z = .055 * Math.sin(t * .96 + 2);
+    const blink = (t + 1.1) % 5.7;
+    const eyesOpen = blink > .19;
+    for (const eye of owlEyes) eye.visible = eyesOpen;
+    for (const lid of owlLids) lid.visible = !eyesOpen;
+  }
+
+  function frame(now) {
+    const dt = stamp ? Math.min((now - stamp) * .001, .045) : 0;
+    stamp = now;
+    const before = time;
+    time += dt * (mql.matches ? .69 : 1);
+    const phase = time % CYCLE;
+
+    const damping = 1 - Math.pow(.929, dt * 60);
+    orbit.az = mix(orbit.az, target.az, damping);
+    orbit.pitch = mix(orbit.pitch, target.pitch, damping);
+    orbit.zoom = mix(orbit.zoom, target.zoom, damping);
+    placeCamera();
+
+    wheel.rotation.z = time * wheelOmega;
+    disc.rotation.z = wheel.rotation.z;
+    for (let i = 0; i < stitches.length; i++) {
+      const u = i / stitches.length + time * wheelOmega * pulleyR / beltLength;
+      beltPoint(u, stitches[i].position);
+      stitches[i].position.z += .021;
+    }
+    animateWater(time, phase);
+    for (let i = 0; i < noteAt.length; i++) {
+      const strike = noteAt[i];
+      const lift = smooth(strike - .135, strike, phase)
+        * (1 - smooth(strike + .023, strike + .22, phase));
+      const ring = elapsedSince(phase, strike);
+      const testRing = i === 4 ? elapsedSince(phase, testAt) : 99;
+      mallets[i].rotation.x = .74 * lift;
+      tongues[i].rotation.x =
+        .095 * Math.sin(ring * 51) * Math.exp(-ring * 9)
+        + .067 * Math.sin(testRing * 56) * Math.exp(-testRing * 9);
+      if (crossed(before, time, strike)) tap(i, i % 2 ? .73 : .90);
+    }
+    if (crossed(before, time, testAt)) tap(4, .49);
+    animateCharacters(time, phase);
+
+    for (const r of reeds) r.stem.rotation.z = Math.sin(time * 1.36 + r.phase) * .084;
+    for (const a of air) {
+      a.o.position.set(a.x + .20 * Math.sin(time * .63 + a.phase),
+                       a.y + .16 * Math.sin(time * .94 + a.phase),
+                       a.z + .12 * Math.cos(time * .67 + a.phase));
+      a.o.material.opacity = .27 + .17 * Math.sin(time * 1.14 + a.phase);
+    }
+    bridgeLights.forEach(({ g }, i) => {
+      g.material.opacity = .53 + .066 * Math.sin(time * 2.1 + i * .69);
+    });
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  }
+
+  document.addEventListener('visibilitychange', () => { stamp = 0; });
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

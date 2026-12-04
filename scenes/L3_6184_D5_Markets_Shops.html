@@ -1,0 +1,1479 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#cadde4">
+  <title>雨折 · 花语小铺</title>
+  <style>
+    html,body {
+      margin:0;
+      width:100%;
+      height:100%;
+      overflow:hidden;
+      background:#cadde4;
+    }
+    canvas {
+      display:block;
+      width:100%;
+      height:100%;
+      touch-action:none;
+      cursor:grab;
+      outline:none;
+    }
+    canvas:active { cursor:grabbing; }
+    canvas:focus-visible { outline:2px solid #82687b; outline-offset:-4px; }
+    #notice {
+      position:fixed;
+      inset:0;
+      display:grid;
+      place-items:center;
+      color:#465764;
+      font:15px/1.6 system-ui,sans-serif;
+      padding:2rem;
+      text-align:center;
+    }
+    #notice[hidden] { display:none; }
+  </style>
+</head>
+<body>
+<div id="notice" role="status" hidden></div>
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+const notice = document.querySelector('#notice');
+
+try {
+  const THREE = await import(
+    './three.module.min.js'
+  );
+  createDiorama(THREE);
+} catch (error) {
+  console.error(error);
+  notice.hidden = false;
+  notice.textContent = '花铺暂时无法打开。请检查网络，并确认浏览器已启用 WebGL。';
+}
+
+function createDiorama(T) {
+  const PI = Math.PI;
+  const TAU = PI * 2;
+  const V = (x, y, z) => new T.Vector3(x, y, z);
+  const clamp = T.MathUtils.clamp;
+  const mix = T.MathUtils.lerp;
+  const smooth = (a, b, x) => {
+    const t = clamp((x - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  function seeded(seed) {
+    let value = seed >>> 0;
+    return () => {
+      value = (Math.imul(1664525, value) + 1013904223) >>> 0;
+      return value / 4294967296;
+    };
+  }
+
+  const rand = seeded(4107);
+  const between = (a, b) => mix(a, b, rand());
+
+  const renderer = new T.WebGLRenderer({ antialias:true });
+  renderer.outputColorSpace = T.SRGBColorSpace;
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.setClearColor(0xcadde4);
+  renderer.domElement.tabIndex = 0;
+  renderer.domElement.setAttribute(
+    'aria-label',
+    '雨折花语小铺。方向键转动，正负号缩放，Home 复位，空格暂停。'
+  );
+  document.body.prepend(renderer.domElement);
+
+  const scene = new T.Scene();
+  scene.background = new T.Color(0xcadde4);
+  scene.fog = new T.FogExp2(0xcadde4, 0.022);
+  const world = new T.Group();
+  scene.add(world);
+
+  const camera = new T.PerspectiveCamera(32, 1, 0.08, 150);
+  const hemi = new T.HemisphereLight(0xfff1e8, 0xc2d4e3, 1.40);
+  scene.add(hemi);
+
+  const key = new T.DirectionalLight(0xffedda, 2.25);
+  key.position.set(-5.4, 10, 7.5);
+  key.target.position.set(0, 0.3, 0);
+  key.castShadow = true;
+  const shadowSize = matchMedia('(pointer: coarse)').matches ? 1024 : 2048;
+  key.shadow.mapSize.set(shadowSize, shadowSize);
+  Object.assign(key.shadow.camera, {
+    left:-7.2, right:7.2, top:6.5, bottom:-6.5, near:0.5, far:28
+  });
+  key.shadow.bias = -0.00022;
+  key.shadow.normalBias = 0.022;
+  scene.add(key, key.target);
+
+  const fill = new T.DirectionalLight(0xc9e5fb, 0.72);
+  fill.position.set(5, 3, -6);
+  scene.add(fill);
+
+  const bounce = new T.DirectionalLight(0xffdac1, 0.26);
+  bounce.position.set(0, -5, 3);
+  scene.add(bounce);
+
+  // Procedural studio. Its luminous cards are not visible in the main scene.
+  const studio = new T.Scene();
+  studio.background = new T.Color(0xadbfcf);
+
+  function softbox(x, y, z, w, h, color, strength) {
+    const m = new T.MeshBasicMaterial({
+      color:new T.Color(color).multiplyScalar(strength),
+      side:T.DoubleSide
+    });
+    const panel = new T.Mesh(new T.PlaneGeometry(w, h), m);
+    panel.position.set(x, y, z);
+    panel.lookAt(0, 0, 0);
+    studio.add(panel);
+  }
+
+  softbox(-5, 9, 4, 11, 7, 0xffead5, 2.4);
+  softbox(7, 4, -4, 7, 5, 0xc6eaff, 1.85);
+  softbox(-6, 1, -6, 5, 7, 0xf6c3cb, 1.15);
+  const pmrem = new T.PMREMGenerator(renderer);
+  const environment = pmrem.fromScene(studio, 0.045);
+  scene.environment = environment.texture;
+  pmrem.dispose();
+  studio.traverse(o => {
+    if (o.isMesh) {
+      o.geometry.dispose();
+      o.material.dispose();
+    }
+  });
+
+  // All artwork below is painted into canvases at startup.
+  function texture(w, h, paint, srgb = true) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    paint(c.getContext('2d'), w, h);
+    const map = new T.CanvasTexture(c);
+    if (srgb) map.colorSpace = T.SRGBColorSpace;
+    map.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    return map;
+  }
+
+  function paperMap(seed, pigments, edgeStrength = 1) {
+    const rng = seeded(seed);
+    return texture(512, 384, (ctx, w, h) => {
+      ctx.fillStyle = '#fffdf6';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 58; i++) {
+        const x = rng() * w;
+        const y = rng() * h;
+        const r = 15 + rng() * 125;
+        const ink = pigments[i % pigments.length];
+        const g = ctx.createRadialGradient(x, y, 1, x, y, r);
+        g.addColorStop(0, ink + '36');
+        g.addColorStop(0.66, ink + '12');
+        g.addColorStop(1, ink + '00');
+        ctx.fillStyle = g;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+      for (let j = 0; j < 5; j++) {
+        ctx.beginPath();
+        ctx.strokeStyle = pigments[j % pigments.length] + '45';
+        ctx.lineWidth = (1.6 + j * 1.2) * edgeStrength;
+        for (let x = 0; x <= w; x += 4) {
+          const y = 3 + j * 3 + Math.sin(x * 0.034 + j * 0.53) * 2.9
+            + Math.sin(x * 0.104 + j) * 1.1;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.save();
+        ctx.translate(w, h);
+        ctx.rotate(PI);
+        ctx.stroke();
+        // A path is stored in canvas space, so draw the opposite edge separately.
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 4) {
+          const y = 4 + j * 3 + Math.sin(x * 0.028 + j) * 2.4;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+      for (let i = 0; i < 10000; i++) {
+        ctx.fillStyle = i % 4
+          ? `rgba(111,92,101,${rng() * 0.10})`
+          : `rgba(255,255,255,${rng() * 0.55})`;
+        ctx.fillRect(rng() * w, rng() * h, 0.45 + rng() * 1.8, 0.55);
+      }
+      for (let i = 0; i < 430; i++) {
+        const x = rng() * w, y = rng() * h;
+        ctx.strokeStyle = i % 3 ? '#9e847b20' : '#fffef7a0';
+        ctx.lineWidth = 0.55;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.quadraticCurveTo(x + 2, y - 2, x + 2 + rng() * 6, y + rng() * 3);
+        ctx.stroke();
+      }
+    });
+  }
+
+  function haloMap(inner, middle) {
+    return texture(96, 96, ctx => {
+      const g = ctx.createRadialGradient(48, 48, 0, 48, 48, 47);
+      g.addColorStop(0, inner);
+      g.addColorStop(0.38, middle);
+      g.addColorStop(1, 'rgba(126,113,127,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 96, 96);
+    });
+  }
+
+  function printedMap(label, damp = false) {
+    return texture(320, 208, (ctx, w, h) => {
+      const r = seeded(damp ? 189 : 13);
+      ctx.fillStyle = '#fff2d8';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 1650; i++) {
+        ctx.fillStyle = i % 3 ? '#8d64551c' : '#fffdf0b0';
+        ctx.fillRect(r() * w, r() * h, 2, 0.7);
+      }
+      if (damp) {
+        const wet = ctx.createRadialGradient(300, 186, 1, 300, 186, 120);
+        wet.addColorStop(0, '#779caa87');
+        wet.addColorStop(0.72, '#9abad257');
+        wet.addColorStop(1, '#9abad200');
+        ctx.fillStyle = wet;
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.strokeStyle = '#a37f81';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(13, 13, w - 26, h - 26);
+      ctx.fillStyle = '#684f65';
+      ctx.textAlign = 'center';
+      ctx.font = '600 46px serif';
+      ctx.fillText(label, w / 2, 89);
+
+      ctx.strokeStyle = '#778877';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(125, 166);
+      ctx.quadraticCurveTo(161, 132, 203, 143);
+      ctx.moveTo(153, 149);
+      ctx.quadraticCurveTo(140, 126, 130, 135);
+      ctx.moveTo(170, 144);
+      ctx.quadraticCurveTo(193, 166, 195, 153);
+      ctx.stroke();
+      ctx.fillStyle = '#cd8f98';
+      for (let i = 0; i < 5; i++) {
+        const a = i * TAU / 5;
+        ctx.beginPath();
+        ctx.ellipse(202 + Math.cos(a) * 9, 140 + Math.sin(a) * 9, 5, 6, a, 0, TAU);
+        ctx.fill();
+      }
+    });
+  }
+
+  const maps = {
+    low:paperMap(25, ['#82a8be', '#91beb9', '#a68eac']),
+    middle:paperMap(67, ['#a6b78a', '#e3b395', '#cfa0a3']),
+    high:paperMap(97, ['#cda0b1', '#a5aad3', '#e4b490']),
+    fiber:paperMap(71, ['#d9bda8', '#bbbbc5'], 0.5),
+    ao:haloMap('rgba(51,44,64,0.58)', 'rgba(69,61,78,0.28)'),
+    pollen:haloMap('rgba(255,249,207,1)', 'rgba(255,232,177,0.57)')
+  };
+
+  const matte = (color, map = null, roughness = 0.9) =>
+    new T.MeshStandardMaterial({ color, map, roughness });
+
+  const glaze = (color, coat = 0.33) => new T.MeshPhysicalMaterial({
+    color,
+    roughness:0.39,
+    clearcoat:coat,
+    clearcoatRoughness:0.15
+  });
+
+  const M = {
+    base:matte(0xa6b8c9, maps.fiber),
+    rim:matte(0xdbe3e4, maps.fiber),
+    low:matte(0xd3e7e6, maps.low),
+    middle:matte(0xf6e7c7, maps.middle),
+    high:matte(0xf2dedf, maps.high),
+    paper:matte(0xffecd5, maps.fiber),
+    underside:matte(0xc5acc0, maps.fiber),
+    foot:matte(0xbdadbc, maps.fiber),
+    ink:matte(0x86758d),
+    blue:matte(0xa2bfce, maps.fiber),
+    pink:matte(0xdca2ae, maps.fiber),
+    moss:matte(0x859f88),
+    leaf:matte(0xa9b991),
+    leafDark:matte(0x688c80),
+    soil:matte(0xa58b80, maps.fiber),
+    graphite:glaze(0x465366, 0.18),
+    white:glaze(0xfff1df, 0.20),
+    cat:glaze(0xfff7ed, 0.19),
+    rose:matte(0xe2a5aa),
+    eye:glaze(0x353247, 0.20),
+    bill:glaze(0xe4ad74),
+    lamp:new T.MeshStandardMaterial({
+      color:0xffe7ac, emissive:0xffab54, emissiveIntensity:0.67, roughness:0.44
+    }),
+    brass:new T.MeshStandardMaterial({
+      color:0xd1a675, roughness:0.34, metalness:0.74
+    }),
+    rope:matte(0x9e7577),
+    wetInk:new T.MeshBasicMaterial({
+      color:0xa7cbc9, transparent:true, opacity:0.51, depthWrite:false
+    }),
+    water:new T.MeshPhysicalMaterial({
+      color:0xbbe4df, transmission:0.91, thickness:0.27,
+      ior:1.34, roughness:0.095, clearcoat:0.37, clearcoatRoughness:0.1
+    })
+  };
+
+  const rainbow = [
+    0xd9959f, 0xe7ad94, 0xe9cf9b, 0xb5c49f, 0x99bcc5, 0xb5aed0
+  ].map(c => matte(c, maps.fiber));
+
+  const petalColors = [
+    0xeac1ca, 0xd991a6, 0xeec598, 0xf1dcac,
+    0xd3c4de, 0xa9c7d5, 0xf7e9d6, 0xa7bcab
+  ].map(c => matte(c, maps.fiber, 0.81));
+
+  const shade = new T.MeshBasicMaterial({
+    map:maps.ao, transparent:true, depthWrite:false, toneMapped:false
+  });
+
+  const sphere = new T.SphereGeometry(1, 24, 16);
+  const smallSphere = new T.SphereGeometry(1, 12, 8);
+  const shadowPlane = new T.PlaneGeometry(1, 1);
+  const roundedCache = new Map();
+
+  function group(parent, x = 0, y = 0, z = 0) {
+    const g = new T.Group();
+    g.position.set(x, y, z);
+    parent.add(g);
+    return g;
+  }
+
+  function mesh(parent, geo, mat, x = 0, y = 0, z = 0, casts = true) {
+    const m = new T.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.castShadow = casts;
+    m.receiveShadow = true;
+    parent.add(m);
+    return m;
+  }
+
+  function ball(parent, mat, xyz, dims, cast = true, fine = true) {
+    const o = mesh(parent, fine ? sphere : smallSphere, mat, ...xyz, cast);
+    o.scale.set(...dims);
+    return o;
+  }
+
+  function roundShape(w, h, r) {
+    r = Math.min(r, w * 0.49, h * 0.49);
+    const x = -w / 2, y = -h / 2;
+    const s = new T.Shape();
+    s.moveTo(x + r, y);
+    s.lineTo(x + w - r, y);
+    s.quadraticCurveTo(x + w, y, x + w, y + r);
+    s.lineTo(x + w, y + h - r);
+    s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    s.lineTo(x + r, y + h);
+    s.quadraticCurveTo(x, y + h, x, y + h - r);
+    s.lineTo(x, y + r);
+    s.quadraticCurveTo(x, y, x + r, y);
+    return s;
+  }
+
+  function bevelGeometry(shape, depth, bevel, curveSegments = 8) {
+    const g = new T.ExtrudeGeometry(shape, {
+      depth, steps:1, curveSegments,
+      bevelEnabled:bevel > 0,
+      bevelSize:bevel,
+      bevelThickness:bevel,
+      bevelSegments:3
+    });
+    g.computeBoundingBox();
+    const origin = g.boundingBox.getCenter(V(0, 0, 0));
+    g.center();
+    g.userData.origin = origin;
+    return g;
+  }
+
+  function planarUV(geo) {
+    geo.computeBoundingBox();
+    const b = geo.boundingBox;
+    const p = geo.attributes.position;
+    const uv = geo.attributes.uv;
+    const w = b.max.x - b.min.x || 1;
+    const h = b.max.y - b.min.y || 1;
+    for (let i = 0; i < p.count; i++) {
+      uv.setXY(i, (p.getX(i) - b.min.x) / w, (p.getY(i) - b.min.y) / h);
+    }
+    uv.needsUpdate = true;
+  }
+
+  function rounded(w, h, depth, r) {
+    const id = [w,h,depth,r].join('/');
+    if (roundedCache.has(id)) return roundedCache.get(id);
+    const b = Math.min(0.035, depth * 0.23, r * 0.45);
+    const g = bevelGeometry(roundShape(w - 2*b, h - 2*b, r - b), depth - 2*b, b);
+    planarUV(g);
+    roundedCache.set(id, g);
+    return g;
+  }
+
+  function box(parent, mat, xyz, dims, r = 0.08, cast = true) {
+    return mesh(parent, rounded(...dims, r), mat, ...xyz, cast);
+  }
+
+  function slab(parent, mat, x, bottom, z, w, depth, thick, r, cast = true) {
+    const o = box(parent, mat, [x,bottom + thick/2,z], [w,depth,thick], r, cast);
+    o.rotation.x = -PI/2;
+    return o;
+  }
+
+  function ao(parent, x, y, z, w, d, angle = 0) {
+    const o = mesh(parent, shadowPlane, shade, x, y, z, false);
+    o.receiveShadow = false;
+    o.rotation.set(-PI/2, 0, angle);
+    o.scale.set(w, d, 1);
+    o.renderOrder = 1;
+    return o;
+  }
+
+  function curveOf(coords) {
+    return new T.CatmullRomCurve3(coords.map(p => V(...p)));
+  }
+
+  function tube(parent, mat, coords, radius, steps = 20, cast = false) {
+    const geo = new T.TubeGeometry(curveOf(coords), steps, radius, 7, false);
+    return mesh(parent, geo, mat, 0, 0, 0, cast);
+  }
+
+  function latheGeometry(points, segments = 36) {
+    const g = new T.LatheGeometry(points.map(([x,y]) => new T.Vector2(x,y)), segments);
+    g.center();
+    return g;
+  }
+
+  function spindle(parent, mat, xyz, points, segments = 36) {
+    return mesh(parent, latheGeometry(points, segments), mat, ...xyz);
+  }
+
+  function frontTorus(parent, mat, xyz, r, thick, arc = TAU) {
+    return mesh(parent, new T.TorusGeometry(r, thick, 8, 44, arc), mat, ...xyz);
+  }
+
+  const floor = mesh(
+    scene, new T.PlaneGeometry(150,150), matte(0xcadde4), 0,-0.212,0,false
+  );
+  floor.rotation.x = -PI/2;
+  ao(scene, 0,-0.207,0,14.2,8.5);
+  ao(scene, 0,-0.205,0,10.85,6.3);
+
+  // The exposed edge reads as laminated watercolor board rather than terrain.
+  slab(world, M.base, 0,-0.19,0,10.55,5.6,0.28,0.48);
+  slab(world, M.rim, 0,0.044,0,10.46,5.50,0.13,0.45);
+  const BASE = 0.174;
+
+  const levels = [
+    { x:-3.20, y:0.56, w:2.80, mat:M.low, edge:M.blue },
+    { x:0,     y:1.04, w:2.87, mat:M.middle, edge:rainbow[2] },
+    { x:3.17,  y:1.53, w:2.84, mat:M.high, edge:M.pink }
+  ];
+  const DEPTH = 4.29;
+  const THICK = 0.115;
+  const decks = [];
+
+  function foldedFoot(x, z, top) {
+    const h = top - BASE + 0.014;
+    const foot = group(world, x, BASE, z);
+    const taper = new T.Shape();
+    taper.moveTo(-0.20, 0);
+    taper.quadraticCurveTo(-0.24, 0.02, -0.20, 0.10);
+    taper.lineTo(-0.08, h - 0.02);
+    taper.quadraticCurveTo(0.05, h + 0.015, 0.15, h - 0.015);
+    taper.lineTo(0.22, 0.04);
+    taper.quadraticCurveTo(0.21, -0.01, 0.17, 0);
+    taper.closePath();
+    const geo = bevelGeometry(taper, 0.24, 0.017);
+    planarUV(geo);
+    mesh(foot, geo, M.foot, 0, geo.userData.origin.y - 0.013, 0);
+    const gusset = box(foot, M.paper, [0.024,h * 0.50,0.133], [0.11,h * 0.77,0.022], 0.028);
+    gusset.rotation.z = -0.07;
+    slab(foot, M.underside, 0,-0.013,0,0.49,0.39,0.045,0.08);
+    ao(world, x, BASE + 0.006, z, 0.94, 0.78);
+  }
+
+  for (const [i, d] of levels.entries()) {
+    slab(world, M.underside, d.x, d.y - THICK - 0.025, 0, d.w - 0.035, DEPTH - 0.03, 0.05, 0.23);
+    slab(world, d.mat, d.x, d.y - THICK, 0, d.w, DEPTH, THICK, 0.24);
+    const side = group(world, d.x,d.y,0);
+    const z = DEPTH / 2 - 0.005;
+    for (let k = 0; k < 3; k++) {
+      const y = -0.081 + 0.017*k;
+      tube(side, k % 2 ? M.paper : d.edge, [
+        [-d.w*0.40,y,z-0.012],
+        [-d.w*0.19,y+0.007,z+0.003],
+        [d.w*0.025,y-0.003,z+0.005],
+        [d.w*0.24,y+0.004,z+0.003],
+        [d.w*0.40,y-0.002,z-0.012]
+      ], 0.0045, 24);
+    }
+    for (const x of [-0.87,0.87]) {
+      for (const footZ of [-1.49,1.50]) {
+        foldedFoot(d.x + x, footZ + (i === 1 ? 0.035 : 0), d.y - THICK);
+      }
+    }
+    decks.push(side);
+  }
+
+  function foldedJoin(a, b, mat) {
+    const x0 = a.x + a.w/2 - 0.11;
+    const x1 = b.x - b.w/2 + 0.11;
+    const z0 = -1.94, z1 = 1.94;
+    const s = new T.Shape();
+    s.moveTo(x0, a.y - 0.035);
+    s.quadraticCurveTo(x0 + 0.10, a.y - 0.014, x0 + 0.15, a.y + 0.065);
+    s.lineTo(x1 - 0.13, b.y - 0.116);
+    s.quadraticCurveTo(x1 - 0.065,b.y - 0.028,x1,b.y - 0.017);
+    s.lineTo(x1,b.y - 0.092);
+    s.quadraticCurveTo(x1 - 0.085,b.y - 0.11,x1 - 0.16,b.y - 0.20);
+    s.lineTo(x0 + 0.13,a.y - 0.015);
+    s.quadraticCurveTo(x0 + 0.065,a.y - 0.091,x0,a.y - 0.103);
+    s.closePath();
+    const geo = bevelGeometry(s,z1-z0,0.013,9);
+    planarUV(geo);
+    const center = geo.userData.origin;
+    mesh(world, geo, mat, center.x, center.y, (z0+z1)/2);
+    tube(world, M.paper, [
+      [x0-0.02,a.y+0.002,z1+0.01],
+      [x0+0.11,a.y+0.033,z1+0.015],
+      [(x0+x1)/2,(a.y+b.y)/2-0.02,z1+0.018],
+      [x1-0.10,b.y-0.063,z1+0.013],
+      [x1,b.y-0.015,z1+0.01]
+    ], 0.009);
+  }
+
+  foldedJoin(levels[0], levels[1], rainbow[4]);
+  foldedJoin(levels[1], levels[2], rainbow[0]);
+
+  const [low, middle, high] = decks;
+  const sways = [];
+  const ripples = [];
+
+  // Puddle: a low watercolor tide mark beneath an actual transmissive lens.
+  function poolShape(scale = 1) {
+    const outline = [
+      [-0.90,0.00], [-0.79,-0.39], [-0.27,-0.58], [0.20,-0.47],
+      [0.66,-0.46], [0.91,-0.13], [0.76,0.25], [0.41,0.38],
+      [0.06,0.55], [-0.46,0.50], [-0.76,0.28]
+    ].map(([x,z]) => new T.Vector2(x*scale,z*scale));
+    const s = new T.Shape();
+    const last = outline.at(-1);
+    s.moveTo((outline[0].x + last.x)/2, (outline[0].y + last.y)/2);
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i], b = outline[(i+1) % outline.length];
+      s.quadraticCurveTo(a.x,a.y,(a.x+b.x)/2,(a.y+b.y)/2);
+    }
+    return s;
+  }
+
+  const pool = group(low, -0.25,0,-0.60);
+  const wash = new T.ShapeGeometry(poolShape(1.065), 12);
+  const poolOutline = mesh(pool,wash,M.wetInk,0,0.005,0,false);
+  poolOutline.rotation.x = -PI/2;
+  const lens = bevelGeometry(poolShape(1),0.015,0.012,11);
+  mesh(pool,lens,M.water,0,0.024,0,false).rotation.x = -PI/2;
+
+  for (let i = 0; i < 4; i++) {
+    const line = [
+      [-0.59+i*0.14,0.012,-0.11-i*0.06],
+      [-0.48+i*0.14,0.012,-0.135-i*0.06],
+      [-0.37+i*0.14,0.012,-0.127-i*0.06],
+      [-0.30+i*0.14,0.012,-0.097-i*0.06]
+    ];
+    tube(pool, i % 2 ? M.blue : M.paper, line, 0.006, 12);
+  }
+
+  for (let i = 0; i < 3; i++) {
+    const mat = new T.MeshBasicMaterial({
+      color:0xecfff9, transparent:true, depthWrite:false, opacity:0.5
+    });
+    const ring = mesh(pool,new T.RingGeometry(0.93,1,48),mat,0.23,0.05,0.01,false);
+    ring.receiveShadow = false;
+    ring.rotation.x = -PI/2;
+    ring.renderOrder = 5;
+    ripples.push(ring);
+  }
+
+  function petalGeometry() {
+    // A pressed paper petal: its raised center creates a visible valley/fold pair
+    // with the neighboring petal, without giving the paper a resin sheen.
+    const rows = 10, cols = 6;
+    const pos = [], uv = [], index = [];
+    for (let i = 0; i <= rows; i++) {
+      const t = i / rows;
+      const width = 0.035 + 0.265 * Math.pow(Math.sin(PI * t),0.79);
+      for (let j = 0; j <= cols; j++) {
+        const u = j / cols * 2 - 1;
+        pos.push(
+          u*width + 0.05*t*t,
+          t,
+          0.16*t*t + (1-Math.abs(u)) * 0.105 * Math.sin(PI*t)
+        );
+        uv.push(j/cols,t);
+      }
+    }
+    for (let i = 0; i < rows; i++) {
+      for (let j = 0; j < cols; j++) {
+        const a = i*(cols+1)+j;
+        const b = a+cols+1;
+        index.push(a,a+1,b,a+1,b+1,b);
+      }
+    }
+    const g = new T.BufferGeometry();
+    g.setIndex(index);
+    g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+    g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+    g.computeVertexNormals();
+    return g;
+  }
+
+  const petalGeo = petalGeometry();
+  const leafMat = M.leaf.clone();
+  leafMat.side = T.DoubleSide;
+  const darkLeafMat = M.leafDark.clone();
+  darkLeafMat.side = T.DoubleSide;
+  for (const p of petalColors) p.side = T.DoubleSide;
+
+  function petal(parent, mat, x,y,z,l,w, angle, pitch = 0) {
+    const p = mesh(parent,petalGeo,mat,x,y,z,false);
+    p.scale.set(w,l,l);
+    p.rotation.set(pitch,0,angle);
+    return p;
+  }
+
+  function blossom(parent, x,y,z,r,color,kind = 'daisy', angle = 0) {
+    const g = group(parent,x,y,z);
+    g.rotation.set(-0.32,angle,0.07);
+    const n = kind === 'daisy' ? 9 : 5;
+    for (let i = 0; i < n; i++) {
+      const a = i * TAU / n;
+      petal(g, petalColors[color], -Math.sin(a)*r*0.11,Math.cos(a)*r*0.11,
+        -0.021,r*between(0.79,1.04),r*(kind === 'daisy' ? 0.87 : 1.46),
+        a, between(-0.25,0.17));
+    }
+    if (kind === 'rosette') {
+      for (let i = 0; i < 5; i++) {
+        petal(g,petalColors[(color+1)%7],0,0,0.015,r*0.63,r*0.85,i*TAU/5+0.36,0.30);
+      }
+    }
+    ball(g,kind === 'daisy' ? M.bill : M.rose,[0,0,0.027],[r*0.28,r*0.27,r*0.15],false,false);
+    return g;
+  }
+
+  function stemFlower(parent, x,y,z,height,r,color,kind,tilt = 0.05, animate = true) {
+    const g = group(parent,x,y,z);
+    g.rotation.z = tilt;
+    const dx = between(-0.08,0.085);
+    tube(g,M.leafDark,[
+      [0,-0.008,0],[0.009,height*.32,-0.014],
+      [dx*0.60,height*.71,0.012],[dx,height,0.022]
+    ], Math.min(r*0.13,0.013),11,true);
+    petal(g,leafMat,dx*0.32,height*0.34,0.002,height*0.39,height*0.42,-0.99,0.25);
+    petal(g,darkLeafMat,dx*0.61,height*0.56,-0.002,height*0.32,height*0.35,0.86,-0.19);
+    blossom(g,dx,height,0.024,r,color,kind,between(-0.27,0.32));
+    if (animate) sways.push({ o:g, rest:tilt, a:0.035, phase:x*2.1+z*1.7+rand()*3 });
+    return g;
+  }
+
+  // A path of individually placed paper stepping tiles, skirting the wet edge.
+  for (let i = 0; i < 8; i++) {
+    const t = i/7;
+    const parent = i < 6 ? low : middle;
+    const x = i < 6 ? mix(-1.09,1.10,i/5) : -1.19+(i-6)*0.45;
+    const z = 0.78 + Math.sin(t*PI)*0.34;
+    const tile = group(parent,x,0,z);
+    tile.rotation.y = between(-0.24,0.22);
+    ao(tile,0,0.004,0,0.57,0.47);
+    slab(tile,i%3===0 ? M.blue : M.paper,0,0.002,0,0.37,0.32,0.043,0.11);
+    tube(tile,i%3===0 ? M.paper : M.blue,[
+      [-0.107,0.04,0.075],[-0.046,0.044,0.084],[0.020,0.045,0.085],[0.081,0.041,0.072]
+    ],0.004,8);
+  }
+
+  function paperLabel(parent,label,xyz,w,h,damp = false) {
+    const backing = box(parent,M.paper,xyz,[w,h,0.034],0.032);
+    const ink = new T.MeshStandardMaterial({ map:printedMap(label,damp), roughness:0.87 });
+    mesh(parent,new T.PlaneGeometry(w*0.93,h*0.91),ink,xyz[0],xyz[1],xyz[2]+0.019,false);
+    return backing;
+  }
+
+  const sign = group(low,-1.06,0,-1.57);
+  sign.rotation.z = -0.082;
+  sign.rotation.y = 0.19;
+  ao(low,-1.06,0.009,-1.57,0.58,0.37);
+  tube(sign,M.ink,[[0,-0.012,0],[-0.012,0.15,0.01],[0.016,0.36,-0.01],[0,0.49,0]],0.025,14,true);
+  paperLabel(sign,'收 花',[0,0.48,0.031],0.59,0.32);
+
+  const delivery = group(low,0.72,0,-1.38);
+  delivery.rotation.y = -0.19;
+  ao(low,0.72,0.007,-1.38,1.2,0.85);
+  slab(delivery,M.underside,0,0,0,0.73,0.48,0.083,0.095);
+  slab(delivery,M.paper,0,0.06,0,0.67,0.42,0.061,0.085);
+  for (const z of [-0.22,0.22]) {
+    box(delivery,M.blue,[0,0.157,z],[0.71,0.174,0.055],0.035);
+  }
+  for (const x of [-0.33,0.33]) {
+    box(delivery,M.blue,[x,0.157,0],[0.055,0.174,0.41],0.033);
+  }
+  tube(delivery,M.ink,[
+    [-0.28,0.15,0],[-0.24,0.34,-0.01],[-0.08,0.49,-0.02],
+    [0.12,0.48,0.014],[0.27,0.32,0.01],[0.28,0.15,0]
+  ],0.021,22,true);
+  for (let i = 0; i < 3; i++) {
+    stemFlower(delivery,-0.23+i*0.20,0.10,-0.02,0.22+i*0.043,0.105,i,'daisy',0.30-i*0.25);
+  }
+
+  const loose = group(low,-0.52,0.036,-0.28);
+  loose.rotation.set(-PI/2,0,-0.60);
+  petal(loose,petalColors[1],0,0,0,0.17,0.18,0.19);
+
+  // Two display rows with exposed paper corners, rather than closed toy blocks.
+  function flowerBox(x,z,i) {
+    const crate = group(middle,x,0,z);
+    crate.rotation.y = between(-0.065,0.065);
+    const w = 0.71, d = 0.50, h = 0.25;
+    const color = [M.pink,M.blue,M.paper,rainbow[3],rainbow[2],rainbow[5]][i];
+    ao(middle,x,0.008,z,0.96,0.76);
+    slab(crate,M.underside,0,0,0,w,d,0.069,0.07);
+    slab(crate,M.soil,0,0.061,0,w-0.081,d-0.075,0.12,0.08);
+    for (const edge of [-1,1]) {
+      box(crate,color,[0,h*0.57,edge*(d/2-0.008)],[w,h*0.79,0.049],0.036);
+      box(crate,color,[edge*(w/2-0.024),h*0.57,0],[0.046,h*0.79,d-0.047],0.034);
+    }
+    box(crate,M.paper,[0,h*0.56,d/2+0.021],[0.22,0.089,0.018],0.022);
+    for (let k = 0; k < 3; k++) {
+      const yy = h*0.59-k*0.019;
+      tube(crate,M.ink,[
+        [-0.066,yy,d/2+0.033],[-0.027,yy+0.004,d/2+0.034],
+        [0.024,yy-0.002,d/2+0.034],[0.06-k*0.011,yy,d/2+0.033]
+      ],0.0028,6);
+    }
+    for (let j = 0; j < 3; j++) {
+      const colorIndex = [1,5,2,4,6,0][i];
+      stemFlower(crate,(j-1)*0.19,0.166,between(-0.103,0.10),
+        between(0.25,0.44),between(0.091,0.131),
+        j === 2 ? (colorIndex+1)%7 : colorIndex,
+        j === 1 && i%2 === 0 ? 'rosette' : 'daisy',
+        between(-0.20,0.16));
+    }
+  }
+
+  for (let i = 0; i < 6; i++) {
+    flowerBox([-0.86,0.02,0.89][i%3],i < 3 ? -1.34 : -0.42,i);
+  }
+
+  const gapTag = group(middle,1.14,0.001,1.20);
+  gapTag.rotation.y = -0.37;
+  slab(gapTag,M.pink,0,0,0,0.37,0.30,0.037,0.041,false);
+  tube(gapTag,M.paper,[[-0.12,0.04,0],[0,0.04,0.006],[0.09,0.04,0.007],[0.05,0.04,-0.041]],0.009,12);
+
+  // Tiny gardener. The flipper reaches a blossom that bends at the planted end.
+  const penguin = group(middle,-0.30,0,1.39);
+  penguin.rotation.y = -0.11;
+  ao(middle,-0.30,0.007,1.39,0.83,0.64);
+  const penguinBody = group(penguin,0,0.10,0);
+  ball(penguinBody,M.graphite,[0,0.252,0],[0.295,0.345,0.238]);
+  ball(penguinBody,M.white,[0,0.236,0.146],[0.218,0.247,0.118]);
+  ball(penguinBody,M.graphite,[0,0.548,0.024],[0.272,0.238,0.231]);
+  for (const s of [-1,1]) {
+    const mask = ball(penguinBody,M.white,[s*0.091,0.535,0.181],[0.126,0.148,0.079]);
+    mask.rotation.z = s*-0.21;
+    ball(penguinBody,M.eye,[s*0.096+0.024,0.582,0.25],[0.021,0.028,0.011]);
+    ball(penguinBody,M.white,[s*0.096+0.028,0.592,0.259],[0.006,0.007,0.004],false);
+    ball(penguinBody,M.rose,[s*0.144,0.520,0.244],[0.032,0.015,0.009],false);
+    const foot = ball(penguin,M.bill,[s*0.119,0.056,0.142],[0.103,0.059,0.139]);
+    foot.rotation.y = s*0.18;
+  }
+
+  ball(penguinBody,M.bill,[0.029,0.502,0.266],[0.069,0.035,0.061]);
+  const restingWing = ball(penguinBody,M.graphite,[-0.23,0.276,0.034],[0.095,0.205,0.088]);
+  restingWing.rotation.z = -0.27;
+  const helpingWing = group(penguinBody,0.223,0.326,0.082);
+  const wing = ball(helpingWing,M.graphite,[0.152,0.006,0.035],[0.173,0.075,0.080]);
+  wing.rotation.z = 0.12;
+
+  const daisyPot = group(penguin,0.59,0.003,0.113);
+  const potProfile = [
+    [0.00,0],[0.105,0],[0.134,0.028],[0.151,0.109],
+    [0.165,0.16],[0.165,0.181],[0.154,0.194],[0.132,0.193],
+    [0.127,0.171],[0.107,0.04],[0.00,0.04]
+  ];
+  spindle(daisyPot,M.pink,[0,0.088,0],potProfile,32);
+  ball(daisyPot,M.soil,[0,0.150,0],[0.131,0.026,0.131],false,false);
+  ao(penguin,0.59,0.009,0.113,0.50,0.45);
+  const bentDaisy = stemFlower(daisyPot,0,0.172,0,0.43,0.169,6,'daisy',0.37,false);
+
+  // Pavilion: open front, deep folded ribs, and a partial paper back screen.
+  const shop = group(high,-0.08,0,-0.30);
+  shop.rotation.y = -0.075;
+  const FRONT = 0.79;
+  const BACK = -0.91;
+  const SPRING = 0.93;
+  const OUTER = 1.118;
+  const INNER = 0.838;
+
+  ao(shop,0,0.007,-0.03,2.91,2.75);
+  slab(shop,M.underside,0,0,0,2.48,2.21,0.068,0.22);
+  slab(shop,M.paper,0,0.053,0,2.39,2.13,0.09,0.20);
+  const shopFloor = 0.143;
+
+  for (let j = 0; j < 5; j++) {
+    const z = -0.74 + j*0.36;
+    const under = j%2 ? M.high : M.paper;
+    const tile = slab(shop,under,between(-0.015,0.015),shopFloor-0.006,z,2.21,0.31,0.018,0.052,false);
+    tile.rotation.z = between(-0.015,0.015);
+  }
+
+  function archShape(outer,inner,spring,base) {
+    const s = new T.Shape();
+    s.moveTo(-outer,base);
+    s.lineTo(-outer,spring);
+    s.absarc(0,spring,outer,PI,0,true);
+    s.lineTo(outer,base);
+    s.lineTo(inner,base);
+    s.lineTo(inner,spring);
+    s.absarc(0,spring,inner,0,PI,false);
+    s.lineTo(-inner,base);
+    s.closePath();
+    return s;
+  }
+
+  function placeArch(z,outer,inner,base,depth,bevel,mat) {
+    const g = bevelGeometry(archShape(outer,inner,SPRING,base),depth,bevel,20);
+    planarUV(g);
+    const c = g.userData.origin;
+    return mesh(shop,g,mat,c.x,c.y,z);
+  }
+
+  placeArch(FRONT,OUTER,INNER,shopFloor-0.015,0.21,0.026,M.paper);
+  placeArch(BACK,OUTER-0.019,INNER+0.019,shopFloor-0.015,0.15,0.026,M.underside);
+
+  for (let i = 0; i < rainbow.length; i++) {
+    const r = OUTER - 0.023 - i*0.033;
+    placeArch(FRONT+0.128-i*0.001,r,r-0.028,shopFloor+0.008,0.020,0.0045,rainbow[i]);
+  }
+
+  for (const side of [-1,1]) {
+    const x = side*0.979;
+    slab(shop,M.pink,x,shopFloor-0.015,FRONT,0.33,0.35,0.11,0.07);
+    slab(shop,M.underside,x,shopFloor-0.015,BACK,0.31,0.32,0.10,0.065);
+    ao(shop,x,shopFloor+0.014,FRONT,0.58,0.44);
+
+    for (let j = 0; j < 3; j++) {
+      const wingPanel = box(shop,j%2 ? M.paper : M.high,
+        [side*(1.017+j*0.015),0.49,-0.68+j*0.22],
+        [0.052,0.71,0.275],0.035);
+      wingPanel.rotation.y = side*(j%2 ? 0.13 : -0.10);
+    }
+  }
+
+  const roof = [
+    M.high,rainbow[5],M.high,rainbow[4],M.paper,rainbow[3],
+    M.paper,rainbow[2],M.high,rainbow[1],M.high,rainbow[0]
+  ];
+  const roofRadius = 1.129;
+  for (let i = 0; i < roof.length; i++) {
+    const a = i*PI/roof.length;
+    const b = (i+1)*PI/roof.length;
+    const mid = (a+b)/2;
+    const rr = roofRadius*Math.cos((b-a)/2);
+    const chord = 2*roofRadius*Math.sin((b-a)/2);
+    const panel = box(shop,roof[i],
+      [Math.cos(mid)*rr,SPRING+Math.sin(mid)*rr,-0.07],
+      [chord+0.026,FRONT-BACK+0.10,0.043],0.044);
+    panel.rotation.order = 'ZYX';
+    panel.rotation.z = mid+PI/2;
+    panel.rotation.x = PI/2;
+    // A shallow fold bead spans the depth of each paper panel seam.
+    tube(shop,i%2 ? M.high : M.paper,[
+      [Math.cos(a)*(roofRadius+0.008),SPRING+Math.sin(a)*(roofRadius+0.008),BACK-0.018],
+      [Math.cos(a)*(roofRadius+0.016),SPRING+Math.sin(a)*(roofRadius+0.016),-0.45],
+      [Math.cos(a)*(roofRadius+0.012),SPRING+Math.sin(a)*(roofRadius+0.012),0.20],
+      [Math.cos(a)*(roofRadius+0.014),SPRING+Math.sin(a)*(roofRadius+0.014),FRONT+0.028]
+    ],0.011,14,true);
+  }
+
+  function roofArc(r,z,start,end,n = 14) {
+    const points = [];
+    for (let i = 0; i <= n; i++) {
+      const a = mix(start,end,i/n);
+      points.push([Math.cos(a)*r,SPRING+r*Math.sin(a),z]);
+    }
+    return points;
+  }
+
+  tube(shop,M.paper,roofArc(1.147,FRONT+0.098,0,PI),0.027,36,true);
+  tube(shop,M.underside,roofArc(1.140,BACK-0.065,0,PI),0.021,32);
+  tube(shop,M.pink,roofArc(1.142,FRONT+0.162,0.23,PI-0.20),0.011,40);
+  tube(shop,M.leafDark,roofArc(1.159,FRONT+0.156,0.44,PI-0.46),0.011,32);
+
+  // The garland hugs the outside of the half-arch. No petals fill the crown.
+  for (let i = 0; i < 11; i++) {
+    const a = mix(0.45,PI-0.43,i/10)+between(-0.032,0.032);
+    const x = Math.cos(a), y = Math.sin(a);
+    const g = group(shop,x*1.15,SPRING+y*1.15,FRONT+0.17);
+    g.rotation.z = a-PI/2;
+    const rest = g.rotation.z;
+    const n = i%3===1 ? 3 : 2;
+    for (let j = 0; j < n; j++) {
+      petal(g,petalColors[(i+j)%7],between(-0.024,0.024),0,j*0.017,
+        between(0.12,0.22),0.20,(j-(n-1)/2)*0.70,0.28);
+    }
+    if (i%3===0) {
+      petal(g,darkLeafMat,-0.028,0,0.014,0.18,0.17,-1.17,-0.20);
+      ball(g,M.bill,[0,0.027,0.045],[0.033,0.027,0.018],false,false);
+    }
+    sways.push({o:g,rest,a:0.038,phase:a*4.3});
+  }
+
+  const sill = slab(shop,M.blue,0,0.008,1.23,1.44,0.39,0.075,0.12);
+  sill.rotation.z = -0.017;
+  slab(shop,M.paper,0,0.074,1.116,1.50,0.25,0.062,0.09);
+  ao(shop,0,0.006,1.38,1.82,0.57);
+
+  // Warm practical light, recessed behind the moving curtain.
+  const lantern = group(shop,-0.49,1.43,-0.53);
+  tube(lantern,M.brass,[[0,0.44,0],[0.012,0.32,0],[0.021,0.19,0],[0,0.11,0]],0.014,12);
+  const lampProfile = [
+    [0,-0.137],[0.083,-0.137],[0.119,-0.096],[0.132,-0.04],
+    [0.132,0.051],[0.113,0.105],[0.077,0.137],[0,0.137]
+  ];
+  spindle(lantern,M.lamp,[0,0,0],lampProfile,36);
+  spindle(lantern,M.brass,[0,0.13,0],[[0,-0.025],[0.092,-0.025],[0.081,0.012],[0.042,0.028],[0,0.028]]);
+  spindle(lantern,M.brass,[0,-0.128,0],[[0,-0.029],[0.083,-0.026],[0.106,0.014],[0,0.014]]);
+  for (let i = 0; i < 4; i++) {
+    const a = i*TAU/4+PI/4, x = Math.cos(a), z = Math.sin(a);
+    tube(lantern,M.brass,[[x*.083,0.125,z*.083],[x*.129,0.051,z*.129],
+      [x*.132,-0.046,z*.132],[x*.096,-0.119,z*.096]],0.008,12);
+  }
+  const lampLight = new T.PointLight(0xffbd77,1.5,2.25,2);
+  lampLight.position.set(0,-0.073,0.14);
+  lantern.add(lampLight);
+
+  // Cat sits behind—not on—the front threshold. The damp card has a curled corner.
+  const cat = group(shop,0.15,shopFloor+0.002,-0.09);
+  cat.rotation.y = -0.14;
+  ao(shop,0.15,shopFloor+0.016,-0.09,0.93,0.77);
+  const catBody = group(cat,0,0.025,0);
+  ball(catBody,M.cat,[0,0.226,-0.026],[0.276,0.263,0.217]);
+  ball(catBody,M.cat,[0.008,0.484,0.092],[0.267,0.224,0.215]);
+
+  function ear(parent,x) {
+    const s = new T.Shape();
+    s.moveTo(-0.096,-0.084);
+    s.quadraticCurveTo(-0.102,0.085,-0.057,0.151);
+    s.quadraticCurveTo(-0.026,0.179,0.019,0.107);
+    s.quadraticCurveTo(0.069,0.035,0.092,-0.078);
+    s.quadraticCurveTo(-0.013,-0.119,-0.096,-0.084);
+    const earGeo = bevelGeometry(s,0.055,0.018);
+    const shell = mesh(parent,earGeo,M.cat,x,0.682,0.053);
+    shell.rotation.z = x < 0 ? 0.18 : -0.22;
+    const lining = mesh(shell,earGeo,M.rose,-0.003,0.008,0.047,false);
+    lining.scale.set(0.61,0.62,0.18);
+  }
+
+  ear(catBody,-0.166);
+  ear(catBody,0.175);
+  for (const s of [-1,1]) {
+    tube(catBody,M.eye,[
+      [s*0.142,0.500,0.260],[s*0.115,0.485,0.284],
+      [s*0.084,0.485,0.292],[s*0.061,0.498,0.293]
+    ],0.009,13);
+    ball(catBody,M.rose,[s*0.144,0.439,0.267],[0.032,0.015,0.008],false);
+    for (let i = 0; i < 2; i++) {
+      const y = 0.436-i*0.026;
+      tube(catBody,M.ink,[[s*.155,y,.264],[s*.184,y+.002,.258],
+        [s*.22,y+.008-i*.012,.247],[s*.248,y+.009-i*.015,.224]],0.004,8);
+    }
+  }
+
+  ball(catBody,M.rose,[0.006,0.441,0.313],[0.024,0.016,0.013]);
+  tube(catBody,M.ink,[[0.006,0.434,0.316],[0.006,0.418,0.314],
+    [0.021,0.412,0.306],[0.037,0.418,0.302]],0.005,10);
+
+  const catTail = group(cat,0.19,0.094,-0.12);
+  tube(catTail,M.cat,[[0,0,0],[0.168,0.02,-0.103],[0.324,0.096,-0.085],
+    [0.388,0.178,0.007],[0.349,0.227,0.102]],0.063,28,true);
+  ball(catTail,M.cat,[0.349,0.227,0.102],[0.063,0.066,0.064]);
+
+  function curledCardGeometry(w,h) {
+    const p = [], uv = [], faces = [];
+    const nx = 12, ny = 9;
+    for (let j = 0; j <= ny; j++) {
+      for (let i = 0; i <= nx; i++) {
+        const u = i/nx, v = j/ny;
+        const curl = 0.10*Math.pow(u,4)*Math.pow(1-v,3);
+        p.push((u-.5)*w,(v-.5)*h,curl+0.014*Math.sin(v*PI));
+        uv.push(u,v);
+        if (i < nx && j < ny) {
+          const a = j*(nx+1)+i, b = a+nx+1;
+          faces.push(a,a+1,b,b,a+1,b+1);
+        }
+      }
+    }
+    const g = new T.BufferGeometry();
+    g.setIndex(faces);
+    g.setAttribute('position',new T.Float32BufferAttribute(p,3));
+    g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+    g.computeVertexNormals();
+    return g;
+  }
+
+  const card = mesh(cat,curledCardGeometry(0.40,0.29),new T.MeshStandardMaterial({
+    map:printedMap('花 语',true),side:T.DoubleSide,roughness:0.88
+  }),0.086,0.196,0.267);
+  card.rotation.set(-0.75,-0.10,-0.12);
+  const leftPaw = ball(catBody,M.cat,[-0.131,0.133,0.185],[0.086,0.084,0.138]);
+  leftPaw.rotation.x = -0.36;
+  const rightPaw = ball(catBody,M.cat,[0.168,0.234,0.293],[0.073,0.085,0.073]);
+  rightPaw.rotation.z = 0.21;
+
+  // Catch funnel, drip spout and cord drum share a single animation state.
+  const gear = group(shop,0,0,0);
+  const nozzle = [1.247,1.615,0.955];
+  tube(gear,M.blue,[
+    [0.927,1.613,0.787],[1.062,1.669,0.814],[1.184,1.665,0.909],nozzle
+  ],0.044,22,true);
+  ball(gear,M.ink,[1.247,1.612,0.959],[0.029,0.018,0.029],false);
+
+  const funnelProfile = [
+    [0.038,0],[0.067,0],[0.071,0.067],[0.099,0.111],
+    [0.164,0.183],[0.213,0.259],[0.222,0.278],[0.215,0.294],
+    [0.197,0.300],[0.187,0.280],[0.145,0.226],[0.076,0.143],
+    [0.039,0.067],[0.038,0]
+  ];
+  const funnelRig = group(gear,1.252,1.14,0.962);
+  const funnel = spindle(funnelRig,M.blue,[0,0,0],funnelProfile,32);
+  planarUV(funnel.geometry);
+  const rim = frontTorus(funnelRig,M.paper,[0,0.139,0],0.207,0.012);
+  rim.rotation.x = PI/2;
+  tube(funnelRig,M.paper,[[0.06,-0.123,0.01],[0.095,-0.046,0.022],[0.143,0.02,0.049],
+    [0.193,0.095,0.056],[0.202,0.131,0.062]],0.009,16);
+  tube(gear,M.ink,[[1.250,0.988,0.963],[1.266,0.906,0.965],
+    [1.236,0.824,0.948],[1.219,0.771,0.94]],0.017,13,true);
+
+  const winch = group(gear,1.184,0.701,0.876);
+  box(winch,M.pink,[0,0,-0.099],[0.31,0.34,0.17],0.071);
+  const rotor = group(winch,0,0,0.059);
+  const drum = spindle(rotor,M.brass,[0,0,0],
+    [[0,-0.054],[0.125,-0.054],[0.141,-0.037],[0.132,-0.016],
+     [0.082,-0.008],[0.082,0.032],[0.137,0.038],[0.145,0.055],
+     [0.122,0.073],[0,0.073]],32);
+  drum.rotation.x = PI/2;
+  frontTorus(rotor,M.rope,[0,0,0.023],0.091,0.013);
+  for (let i = 0; i < 4; i++) {
+    const a = i*PI/2;
+    tube(rotor,M.paper,[[0,0,0.083],[0.04*Math.cos(a),0.04*Math.sin(a),0.084],
+      [0.08*Math.cos(a),0.08*Math.sin(a),0.084],[0.12*Math.cos(a),0.12*Math.sin(a),0.083]],0.009,8);
+  }
+  ball(rotor,M.brass,[0,0,0.087],[0.033,0.034,0.02]);
+  ball(rotor,M.pink,[0.106,-0.042,0.107],[0.024,0.024,0.029]);
+
+  const railY = 1.705;
+  const railZ = FRONT+0.036;
+  tube(shop,M.brass,[
+    [-0.673,1.64,railZ],[-0.46,1.704,railZ],[0,railY+0.008,railZ],
+    [0.46,1.704,railZ],[0.673,1.64,railZ]
+  ],0.015,28,true);
+  frontTorus(gear,M.brass,[0.81,1.479,0.914],0.049,0.013);
+  frontTorus(gear,M.brass,[1.02,1.016,0.916],0.047,0.011);
+  tube(gear,M.rope,[[1.212,0.698,0.969],[1.064,0.995,0.944],
+    [0.855,1.455,0.944],[0.672,1.643,0.901]],0.012,24,true);
+
+  const movingCordGeo = new T.BufferGeometry();
+  const cordN = 24;
+  const cordPosition = new T.BufferAttribute(new Float32Array(cordN*3),3);
+  cordPosition.setUsage(T.DynamicDrawUsage);
+  movingCordGeo.setAttribute('position',cordPosition);
+  const movingCord = new T.Line(movingCordGeo,new T.LineBasicMaterial({ color:0x896574 }));
+  movingCord.frustumCulled = false;
+  gear.add(movingCord);
+
+  const curtains = [];
+  for (const side of [-1,1]) {
+    for (let i = 0; i < 4; i++) {
+      const hanging = group(shop,0,railY,railZ+0.044+i*0.005);
+      const ring = frontTorus(hanging,M.brass,[0,-0.010,-0.030],0.028,0.008);
+      ring.rotation.y = PI/2;
+      const length = 0.78 + (3-i)*0.080;
+      tube(hanging,M.rope,[[0,-0.026,0],[side*.013,-length*.29,.012],
+        [side*.024,-length*.64,-.006],[side*.043,-length,.021]],0.008,16);
+      for (let j = 0; j < 4; j++) {
+        const p = petal(hanging,petalColors[(j+i+(side>0 ? 2 : 0))%7],
+          side*(j*.014),-0.10-j*length/4,0.023+j*.009,
+          0.229+(j%2)*0.034,0.26,PI+side*(i%2 ? 0.43 : -0.42),-0.12);
+        p.rotation.y = side*(j%2 ? 0.51 : -0.38);
+      }
+      ball(hanging,M.bill,[side*.043,-length+0.034,0.029],[0.021,0.027,0.018],false,false);
+      curtains.push({hanging,side,i});
+    }
+  }
+
+  const drops = [];
+  for (let i = 0; i < 3; i++) {
+    drops.push(ball(gear,M.water,[...nozzle],[0.025,0.039,0.026],false,false));
+  }
+  const splashMat = new T.MeshBasicMaterial({
+    color:0xe9ffff,transparent:true,opacity:0.55,depthWrite:false
+  });
+  const splash = frontTorus(funnelRig,splashMat,[0,0.113,0],0.08,0.009);
+  splash.rotation.x = PI/2;
+  splash.castShadow = false;
+  splash.renderOrder = 5;
+
+  // Sparse fibers and sprigs frame the storefront without covering the stairs.
+  const clusters = [
+    [low,-1.03,1.63,4],[low,0.97,-1.74,3],[low,-0.89,-0.96,3],
+    [middle,1.13,1.69,3],[middle,-1.16,-1.78,3],
+    [high,-1.15,1.56,4],[high,1.15,1.47,3]
+  ];
+  for (const [parent,x,z,n] of clusters) {
+    ao(parent,x,0.006,z,0.57,0.41);
+    for (let i = 0; i < n; i++) {
+      const ox = between(-0.19,0.19), oz = between(-0.13,0.13);
+      if (i===0 || i===3) {
+        stemFlower(parent,x+ox,0.005,z+oz,between(0.13,0.24),0.059,
+          [2,3,4,6][Math.floor(rand()*4)],'daisy',between(-0.38,0.37));
+      } else {
+        const tuft = group(parent,x+ox,0.004,z+oz);
+        tuft.rotation.y = between(-0.8,0.8);
+        for (let j = 0; j < 3; j++) {
+          petal(tuft,j%2 ? darkLeafMat : leafMat,0,0,0,
+            between(0.085,0.20),0.12,(j-1)*0.63,between(-0.6,0.4));
+        }
+        sways.push({o:tuft,rest:0,a:0.063,phase:between(0,6)});
+      }
+    }
+  }
+
+  // One soft point cloud. Positions move at individual speeds and phases.
+  const dustN = 44;
+  const dustData = [];
+  const dustPositions = new Float32Array(dustN*3);
+  const dustColors = new Float32Array(dustN*3);
+  for (let i = 0; i < dustN; i++) {
+    dustData.push({
+      x:between(-4.82,4.62),y:between(0.72,3.98),z:between(-2.16,2.23),
+      a:between(0.08,0.34),p:between(0,TAU),speed:between(0.18,0.49)
+    });
+    const tint = new T.Color(i%4===0 ? 0xd7f1fb : 0xffedbe).multiplyScalar(between(0.60,0.98));
+    dustColors.set([tint.r,tint.g,tint.b],i*3);
+  }
+  const dustGeometry = new T.BufferGeometry();
+  const dustAttribute = new T.BufferAttribute(dustPositions,3);
+  dustAttribute.setUsage(T.DynamicDrawUsage);
+  dustGeometry.setAttribute('position',dustAttribute);
+  dustGeometry.setAttribute('color',new T.BufferAttribute(dustColors,3));
+  const dust = new T.Points(dustGeometry,new T.PointsMaterial({
+    map:maps.pollen,color:0xfff3cb,vertexColors:true,
+    size:0.071,sizeAttenuation:true,transparent:true,opacity:0.71,
+    depthWrite:false,alphaTest:0.02
+  }));
+  dust.frustumCulled = false;
+  dust.renderOrder = 6;
+  scene.add(dust);
+
+  // Narrow perspective lens. Fit the projected corners at the home angle,
+  // including on portrait displays; do not widen the FOV to squeeze it in.
+  const target = V(0,1.45,-0.04);
+  const home = {az:0.29,el:0.57};
+  const pose = {az:home.az,el:home.el,d:17};
+  const goal = {...pose};
+  let fit = 17;
+  const framing = new T.Box3(V(-5.36,-0.20,-2.86),V(5.36,3.91,2.86));
+  const resize = () => {
+    const w = Math.max(1,innerWidth);
+    const h = Math.max(1,innerHeight);
+    const ratio = fit ? goal.d/fit : 1;
+    renderer.setPixelRatio(Math.min(devicePixelRatio,matchMedia('(pointer: coarse)').matches ? 1.6 : 2));
+    renderer.setSize(w,h,false);
+    camera.aspect = w/h;
+    camera.updateProjectionMatrix();
+    const fwd = V(
+      Math.sin(home.az)*Math.cos(home.el),
+      Math.sin(home.el),
+      Math.cos(home.az)*Math.cos(home.el)
+    );
+    const right = V(0,1,0).cross(fwd).normalize();
+    const up = fwd.clone().cross(right).normalize();
+    const tan = Math.tan(T.MathUtils.degToRad(camera.fov/2));
+    let required = 0;
+    for (const x of [framing.min.x,framing.max.x]) {
+      for (const y of [framing.min.y,framing.max.y]) {
+        for (const z of [framing.min.z,framing.max.z]) {
+          const p = V(x,y,z).sub(target);
+          required = Math.max(
+            required,p.dot(fwd)+Math.abs(p.dot(right))/(tan*camera.aspect*0.89),
+            p.dot(fwd)+Math.abs(p.dot(up))/(tan*0.86)
+          );
+        }
+      }
+    }
+    fit = required+0.18;
+    goal.d = clamp(ratio,0.56,1.65)*fit;
+    pose.d = goal.d;
+    scene.fog.density = 0.020 * Math.min(1.25,17/fit);
+  };
+
+  const canvas = renderer.domElement;
+  const pointers = new Map();
+  let pairDistance = 0;
+  let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function zoom(multiplier) {
+    goal.d = clamp(goal.d*multiplier,Math.max(5.7,fit*0.56),fit*1.65);
+  }
+
+  function orbit(dx,dy) {
+    goal.az -= dx*0.006;
+    goal.el = clamp(goal.el+dy*0.0055,0.16,1.23);
+  }
+
+  function reset() {
+    goal.az = home.az + TAU*Math.round((pose.az-home.az)/TAU);
+    goal.el = home.el;
+    goal.d = fit;
+  }
+
+  function distanceBetweenPointers() {
+    if (pointers.size !== 2) return 0;
+    const [a,b] = [...pointers.values()];
+    return Math.hypot(a.x-b.x,a.y-b.y);
+  }
+
+  canvas.addEventListener('pointerdown',e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (pointers.size >= 2) return;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    canvas.setPointerCapture(e.pointerId);
+    pairDistance = distanceBetweenPointers();
+  });
+
+  canvas.addEventListener('pointermove',e => {
+    const last = pointers.get(e.pointerId);
+    if (!last) return;
+    const dx = e.clientX-last.x, dy = e.clientY-last.y;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if (pointers.size === 1) orbit(dx,dy);
+    else {
+      const next = distanceBetweenPointers();
+      if (pairDistance > 1 && next > 1) zoom(pairDistance/next);
+      pairDistance = next;
+    }
+  });
+
+  const releasePointer = e => {
+    pointers.delete(e.pointerId);
+    pairDistance = distanceBetweenPointers();
+  };
+  for (const event of ['pointerup','pointercancel','lostpointercapture']) {
+    canvas.addEventListener(event,releasePointer);
+  }
+  canvas.addEventListener('wheel',e => {
+    e.preventDefault();
+    const amount = e.deltaY*(e.deltaMode === 1 ? 15 : e.deltaMode === 2 ? innerHeight : 1);
+    zoom(Math.exp(clamp(amount,-200,200)*0.0014));
+  },{passive:false});
+  canvas.addEventListener('dblclick',reset);
+  canvas.addEventListener('keydown',e => {
+    switch(e.key) {
+      case 'ArrowLeft': orbit(-19,0); break;
+      case 'ArrowRight': orbit(19,0); break;
+      case 'ArrowUp': orbit(0,17); break;
+      case 'ArrowDown': orbit(0,-17); break;
+      case '+': case '=': zoom(0.91); break;
+      case '-': case '_': zoom(1.1); break;
+      case 'Home': reset(); break;
+      case ' ': paused = !paused; break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+  window.addEventListener('resize',resize);
+  resize();
+  reset();
+  Object.assign(pose,goal);
+
+  function placeCamera(dt) {
+    const k = 1-Math.pow(0.928,dt*60);
+    pose.az = mix(pose.az,goal.az,k);
+    pose.el = mix(pose.el,goal.el,k);
+    pose.d = mix(pose.d,goal.d,k);
+    const radius = pose.d*Math.cos(pose.el);
+    camera.position.set(
+      target.x+radius*Math.sin(pose.az),
+      target.y+pose.d*Math.sin(pose.el),
+      target.z+radius*Math.cos(pose.az)
+    );
+    camera.lookAt(target);
+  }
+
+  // Every cycle: three drops load the funnel; the shifted cord turns the
+  // spool and opens the curtain. It holds briefly, then settles back.
+  const cycle = 9.6;
+  const arrivals = [0.78,1.67,2.54];
+  let draw = 0.70;
+
+  function animateMechanism(t,dt) {
+    const phase = t%cycle;
+    let load = 0;
+    for (let i = 0; i < arrivals.length; i++) {
+      load += smooth(arrivals[i],arrivals[i]+0.94,phase)*[0.24,0.32,0.44][i];
+    }
+    load *= 1-smooth(5.45,8.26,phase);
+    const wanted = 0.12+load*0.88;
+    draw = mix(draw,wanted,1-Math.exp(-3.2*dt));
+    rotor.rotation.z = -draw*TAU*0.94;
+    funnelRig.position.y = 1.14-draw*0.060;
+    funnelRig.rotation.z = -draw*0.048+Math.sin(t*2.25)*0.014;
+
+    for (const {hanging,side,i} of curtains) {
+      const closed = 0.094+i*0.165;
+      const open = 0.565+i*0.039;
+      hanging.position.x = side*mix(closed,open,draw);
+      hanging.position.y = railY-0.054*Math.pow(Math.abs(hanging.position.x)/0.69,2);
+      hanging.rotation.z = side*(draw*0.058)+Math.sin(t*1.75+i*0.79+side)*0.052;
+      hanging.rotation.x = Math.sin(t*1.13+i*1.3+side)*0.054;
+    }
+
+    const cordCurve = curveOf([
+      [0.801,1.478,0.930],[0.674,1.655,0.910],
+      [0.589,1.710,0.903],[mix(0.36,0.620,draw),1.692,0.899],
+      [mix(0.094,0.565,draw),railY-0.026,railZ+0.027]
+    ]);
+    for (let i = 0; i < cordN; i++) {
+      const p = cordCurve.getPoint(i/(cordN-1));
+      cordPosition.setXYZ(i,p.x,p.y,p.z);
+    }
+    cordPosition.needsUpdate = true;
+
+    const lip = 1.14-draw*0.060+0.121;
+    let impact = 1;
+    for (let i = 0; i < drops.length; i++) {
+      const age = phase-arrivals[i];
+      const u = clamp((age+0.56)/0.56,0,1);
+      const drop = drops[i];
+      drop.visible = age > -0.68 && age < 0;
+      const stretch = 1+0.56*u*u;
+      drop.position.set(nozzle[0]+0.021*u,nozzle[1]-0.062-(nozzle[1]-0.062-lip)*u*u,nozzle[2]+0.017*u);
+      const seedSize = mix(0.45,1,smooth(-0.68,-0.49,age));
+      drop.scale.set(0.027*seedSize/Math.sqrt(stretch),0.030*seedSize*stretch,0.027*seedSize/Math.sqrt(stretch));
+      if (age>=0 && age<0.53) impact = Math.min(impact,age/0.53);
+    }
+    splash.visible = impact<1;
+    splash.scale.setScalar(mix(0.42,1.65,impact));
+    splash.material.opacity = 0.62*Math.pow(1-impact,1.3);
+  }
+
+  function animateLife(t) {
+    for (const s of sways) {
+      s.o.rotation.z = s.rest+Math.sin(t*1.53+s.phase)*s.a;
+    }
+
+    const reach = smooth(0.24,0.83,0.5+0.5*Math.sin(t*0.95-0.43));
+    helpingWing.rotation.z = mix(-0.60,0.20,reach);
+    helpingWing.rotation.y = mix(0.23,-0.02,reach);
+    bentDaisy.rotation.z = mix(0.40,0.035,reach)+0.041*Math.sin(t*3.1)*(1-reach);
+
+    const penguinBreath = 1+0.025*Math.sin(t*2.5);
+    penguinBody.scale.set(1/Math.sqrt(penguinBreath),penguinBreath,1/Math.sqrt(penguinBreath));
+    const catBreath = 1+0.029*Math.sin(t*1.94+1.21);
+    catBody.scale.set(1/Math.sqrt(catBreath),catBreath,1/Math.sqrt(catBreath));
+    catTail.rotation.z = 0.058*Math.sin(t*1.13+2);
+    lantern.rotation.z = 0.036*Math.sin(t*1.18+0.72);
+
+    for (let i = 0; i < ripples.length; i++) {
+      const u = (t*0.49+i*0.24)%1;
+      const ring = ripples[i];
+      ring.scale.set(0.045+u*0.29,0.036+u*0.23,1);
+      ring.material.opacity = 0.48*smooth(0,0.1,u)*(1-u)*(1-u);
+    }
+    for (let i = 0; i < dustData.length; i++) {
+      const p = dustData[i];
+      dustAttribute.setXYZ(i,
+        p.x+p.a*Math.sin(t*p.speed+p.p),
+        p.y+0.17*Math.sin(t*p.speed*1.57+p.p*0.64),
+        p.z+0.21*Math.cos(t*p.speed+p.p*1.74)
+      );
+    }
+    dustAttribute.needsUpdate = true;
+  }
+
+  let last = performance.now();
+  let t = 4.20;
+  let first = true;
+  renderer.setAnimationLoop(now => {
+    const dt = Math.max(0.0001,Math.min((now-last)/1000,0.045));
+    last = now;
+    placeCamera(dt);
+    if (!paused || first) {
+      if (!paused) t += dt;
+      animateMechanism(t,first ? 1 : dt);
+      animateLife(t);
+      first = false;
+    }
+    renderer.render(scene,camera);
+  });
+}
+</script>
+</body>
+</html>

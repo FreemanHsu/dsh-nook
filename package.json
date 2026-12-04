@@ -1,0 +1,72 @@
+{
+  "name": "dsh-nook",
+  "version": "0.3.0",
+  "description": "Nook - a quiet kawaii 3D diorama in the corner of the DeepSeek Harness conversation. Click to fill the panel; 32 scenes from the Fable-Kawaii-3D-ThreeJS dataset.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "plugin",
+    "nook",
+    "companion",
+    "background",
+    "decoration",
+    "threejs",
+    "webgl",
+    "diorama",
+    "theme"
+  ],
+  "license": "MIT",
+  "author": "FreemanHsu",
+  "homepage": "https://github.com/FreemanHsu/dsh-nook#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FreemanHsu/dsh-nook.git"
+  },
+  "bugs": {
+    "url": "https://github.com/FreemanHsu/dsh-nook/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "scenes",
+    "scripts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:scenes": "node scripts/build-scenes.mjs",
+    "check:scenes": "node --experimental-vm-modules scripts/check-scenes.mjs",
+    "prepublishOnly": "node --experimental-vm-modules scripts/check-scenes.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

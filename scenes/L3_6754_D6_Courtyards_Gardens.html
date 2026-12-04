@@ -1,0 +1,1013 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#243748">
+<title>松针檐下 · 昙花夜</title>
+<style>
+  * { box-sizing:border-box }
+  html,body { width:100%;height:100%;margin:0;overflow:hidden;background:#243748 }
+  canvas { display:block;width:100%;height:100%;touch-action:none;cursor:grab }
+  canvas:active { cursor:grabbing }
+  canvas:focus-visible { outline:2px solid #ffd597;outline-offset:-4px }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="月光中的松针门廊、白狐与昙花。方向键环看，加减键缩放，Home 复位。"></canvas>
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+import * as T from './three.module.min.js';
+
+const canvas = document.querySelector('#view');
+const renderer = new T.WebGLRenderer({
+  canvas,
+  antialias:true,
+  alpha:false,
+  powerPreference:'high-performance'
+});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));
+renderer.outputColorSpace = T.SRGBColorSpace;
+renderer.toneMapping = T.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+
+const scene = new T.Scene();
+scene.background = new T.Color('#324b60');
+scene.fog = new T.FogExp2('#324b60',.027);
+const camera = new T.PerspectiveCamera(30,1,.1,100);
+const TAU = Math.PI*2;
+const V = (x,y,z)=>new T.Vector3(x,y,z);
+const clamp = T.MathUtils.clamp;
+let seed = 72419;
+function rand(){
+  seed = (Math.imul(1664525,seed)+1013904223)>>>0;
+  return seed/4294967296;
+}
+const between = (a,b)=>a+(b-a)*rand();
+const pick = list=>list[Math.floor(rand()*list.length)];
+
+function group(parent,x=0,y=0,z=0){
+  const g = new T.Group();
+  g.position.set(x,y,z);
+  parent.add(g);
+  return g;
+}
+const world = group(scene);
+
+function texture(size,draw,color=true){
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  draw(ctx,size);
+  const t = new T.CanvasTexture(c);
+  if(color)t.colorSpace = T.SRGBColorSpace;
+  t.anisotropy = Math.min(4,renderer.capabilities.getMaxAnisotropy());
+  return t;
+}
+
+// 木纹和石粉都在物体空间采样，使倒角也连续着色。
+function surface(kind){
+  const t = texture(256,(c,n)=>{
+    c.fillStyle = '#e8e1d5';
+    c.fillRect(0,0,n,n);
+    if(kind==='wood'){
+      for(let i=0;i<260;i++){
+        const y=between(-8,264), a=between(.4,2.6), phase=between(0,TAU);
+        c.strokeStyle=`rgba(77,50,37,${between(.05,.26)})`;
+        c.lineWidth=between(.45,1.55);
+        c.beginPath();
+        for(let x=-2;x<=258;x+=4){
+          const yy=y+Math.sin(x*TAU/n+phase)*a
+            +Math.sin(x*TAU*3/n+phase)*.55;
+          if(x===-2)c.moveTo(x,yy);else c.lineTo(x,yy);
+        }
+        c.stroke();
+      }
+      c.save();
+      c.translate(90,126);
+      c.scale(3.8,.65);
+      for(let j=1;j<6;j++){
+        c.strokeStyle='rgba(96,62,44,.16)';
+        c.beginPath();
+        c.ellipse(0,0,j*2.1,j*1.8,.03,0,TAU);
+        c.stroke();
+      }
+      c.restore();
+    }else{
+      for(let i=0;i<17500;i++){
+        c.fillStyle=rand()<.5?'rgba(70,69,64,.13)':'rgba(255,251,226,.48)';
+        c.fillRect(rand()*n,rand()*n,between(.5,2.3),between(.5,2));
+      }
+    }
+  });
+  t.wrapS=t.wrapT=T.RepeatWrapping;
+  return t;
+}
+const grain=surface('wood'), grit=surface('stone');
+
+const matTexture=texture(512,(c,n)=>{
+  c.fillStyle='#a66649';
+  c.fillRect(0,0,n,n);
+  c.strokeStyle='#ebc39a';
+  c.lineWidth=12;
+  c.strokeRect(20,26,472,460);
+  c.lineWidth=4;
+  c.strokeRect(37,44,438,424);
+  // 双排小松枝织纹
+  for(let j=0;j<2;j++)for(let i=0;i<6;i++){
+    c.save();
+    c.translate(82+i*69,155+j*170);
+    c.rotate(-.25);
+    c.strokeStyle=j?'#f1cf9e':'#dac195';
+    c.lineWidth=5;
+    c.beginPath();
+    c.moveTo(0,39);c.lineTo(0,-38);
+    for(let k=0;k<4;k++){
+      let y=-21+k*13;
+      c.moveTo(0,y+12);c.lineTo(-14,y-5);
+      c.moveTo(0,y+12);c.lineTo(14,y-5);
+    }
+    c.stroke();c.restore();
+  }
+  for(let i=0;i<24000;i++){
+    c.fillStyle=rand()<.5?'#ffefd028':'#482b2629';
+    c.fillRect(rand()*n,rand()*n,between(1,4),1.3);
+  }
+});
+const halo=texture(128,(c,n)=>{
+  const g=c.createRadialGradient(64,64,1,64,64,63);
+  g.addColorStop(0,'rgba(255,255,255,.86)');
+  g.addColorStop(.35,'rgba(255,255,255,.46)');
+  g.addColorStop(1,'rgba(255,255,255,0)');
+  c.fillStyle=g;c.fillRect(0,0,n,n);
+});
+
+const standard=(color,options={})=>new T.MeshStandardMaterial({
+  color,roughness:.8,...options
+});
+const glaze=(color,options={})=>new T.MeshPhysicalMaterial({
+  color,roughness:.39,clearcoat:.44,clearcoatRoughness:.2,...options
+});
+const wood=color=>standard(color,{map:grain,roughness:.68});
+const mineral=color=>standard(color,{map:grit,roughness:.91});
+const M={
+  walnut:wood('#55403a'),
+  rail:wood('#8a6148'),
+  timber:wood('#aa7956'),
+  deck:wood('#bf926b'),
+  door:wood('#ad5c43'),
+  panel:wood('#914633'),
+  plaster:mineral('#b5c6b5'),
+  spruce:wood('#486c66'),
+  grass:mineral('#899877'),
+  moss:mineral('#9da77a'),
+  loam:mineral('#544b40'),
+  stone:mineral('#a6adab'),
+  chalk:wood('#e5e5ce'),
+  brass:standard('#d9ae69',{metalness:.79,roughness:.31}),
+  iron:standard('#435656',{metalness:.55,roughness:.43}),
+  fox:glaze('#f2ede1',{roughness:.59,clearcoat:.16}),
+  cream:standard('#fff4dc'),
+  ear:standard('#cc9e97'),
+  ink:glaze('#322e36'),
+  paw:standard('#d7cfc0'),
+  terra:mineral('#bd8068'),
+  wax:glaze('#75967e'),
+  bulb:new T.MeshStandardMaterial({
+    color:'#ffe7b3',emissive:'#ffcb80',emissiveIntensity:2
+  }),
+  water:glaze('#538e99',{
+    roughness:.15,metalness:.18,clearcoat:.9
+  }),
+  drop:new T.MeshPhysicalMaterial({
+    color:'#defaff',transmission:.94,roughness:.06,
+    ior:1.335,thickness:.19,clearcoat:1
+  })
+};
+
+// 内存摄影棚。环境板仅参与预滤波，不出现在画面中。
+{
+  const room=new T.Scene();
+  room.background=new T.Color('#8896a3');
+  function softbox(x,y,z,w,h,color,power){
+    const m=new T.MeshBasicMaterial({
+      color:new T.Color(color).multiplyScalar(power),side:T.DoubleSide
+    });
+    const p=new T.Mesh(new T.PlaneGeometry(w,h),m);
+    p.position.set(x,y,z);p.lookAt(0,0,0);room.add(p);
+  }
+  softbox(-6,9,3,7,10,'#d7eaff',3.2);
+  softbox(7,4,1,4,8,'#ffe3b5',2.4);
+  softbox(0,6,-6,11,2,'#dbefff',2.7);
+  const baker=new T.PMREMGenerator(renderer);
+  const result=baker.fromScene(room,.045);
+  scene.environment=result.texture;
+  baker.dispose();
+  room.traverse(o=>{if(o.isMesh){o.geometry.dispose();o.material.dispose()}});
+}
+scene.add(new T.HemisphereLight('#d7e7ff','#b3a092',.98));
+const moon=new T.DirectionalLight('#c1dcff',2.1);
+moon.position.set(-5,10,5);
+moon.castShadow=true;
+moon.shadow.mapSize.set(2048,2048);
+Object.assign(moon.shadow.camera,{
+  left:-6,right:6,top:6,bottom:-6,near:.5,far:25
+});
+moon.shadow.normalBias=.014;
+moon.shadow.bias=-.00022;
+scene.add(moon);
+const rim=new T.DirectionalLight('#b6e3ec',1.2);
+rim.position.set(2,5,-6);
+scene.add(rim);
+function point(parent,x,y,z,color,power,distance){
+  const p=new T.PointLight(color,power,distance,2);
+  p.position.set(x,y,z);parent.add(p);return p;
+}
+
+const cache=new Map();
+function memo(key,build){
+  if(!cache.has(key))cache.set(key,build());
+  return cache.get(key);
+}
+function mesh(parent,geo,material,x=0,y=0,z=0){
+  const m=new T.Mesh(geo,material);
+  m.position.set(x,y,z);
+  m.castShadow=true;m.receiveShadow=true;
+  parent.add(m);
+  return m;
+}
+const unitBall=new T.SphereGeometry(1,28,20);
+function ball(parent,x,y,z,rx,ry,rz,material){
+  const m=mesh(parent,unitBall,material,x,y,z);
+  m.scale.set(rx,ry,rz);return m;
+}
+function rounded(w,h,d,r){
+  return memo(`b/${w}/${h}/${d}/${r}`,()=>{
+    const b=Math.min(r*.48,w*.16,h*.16,d*.19);
+    const x=w/2-b,y=h/2-b;
+    const a=Math.min(r,x*.9,y*.9);
+    const s=new T.Shape();
+    s.moveTo(-x+a,-y);s.lineTo(x-a,-y);
+    s.quadraticCurveTo(x,-y,x,-y+a);
+    s.lineTo(x,y-a);s.quadraticCurveTo(x,y,x-a,y);
+    s.lineTo(-x+a,y);s.quadraticCurveTo(-x,y,-x,y-a);
+    s.lineTo(-x,-y+a);s.quadraticCurveTo(-x,-y,-x+a,-y);
+    const g=new T.ExtrudeGeometry(s,{
+      depth:d-2*b,bevelEnabled:true,bevelThickness:b,
+      bevelSize:b,bevelSegments:3,curveSegments:5
+    });
+    g.center();return g;
+  });
+}
+function box(p,x,y,z,w,h,d,m,r=.045){
+  return mesh(p,rounded(w,h,d,r),m,x,y,z);
+}
+function turned(p,x,y,z,profile,m,n=40){
+  const g=new T.LatheGeometry(profile.map(([r,h])=>new T.Vector2(r,h)),n);
+  g.center();
+  return mesh(p,g,m,x,y,z);
+}
+function rod(p,a,b,r,m,r2=r){
+  const v=V(...a),end=V(...b),delta=end.clone().sub(v);
+  const g=new T.CylinderGeometry(r2,r,delta.length(),24);
+  const q=mesh(p,g,m);
+  q.position.copy(v).lerp(end,.5);
+  q.quaternion.setFromUnitVectors(V(0,1,0),delta.normalize());
+  return q;
+}
+function tube(p,coords,r,m){
+  const curve=new T.CatmullRomCurve3(coords.map(c=>V(...c)));
+  return mesh(p,new T.TubeGeometry(curve,20,r,8,false),m);
+}
+function ring(p,x,y,z,r,t,m,flat=false){
+  const g=memo(`r/${r}/${t}`,()=>new T.TorusGeometry(r,t,10,60));
+  const q=mesh(p,g,m,x,y,z);
+  if(flat)q.rotation.x=Math.PI/2;
+  return q;
+}
+const aoMat=new T.MeshBasicMaterial({
+  map:halo,color:'#252834',transparent:true,
+  opacity:.5,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2
+});
+const plane=new T.PlaneGeometry(1,1);
+function ao(p,x,y,z,w,d){
+  const m=mesh(p,plane,aoMat,x,y,z);
+  m.scale.set(w,d,1);m.rotation.x=-Math.PI/2;
+  m.castShadow=m.receiveShadow=false;
+  return m;
+}
+function badge(p,x,y,z,text,w,h){
+  const map=texture(256,(c,n)=>{
+    c.fillStyle='#efe2ba';c.fillRect(0,0,n,n);
+    c.strokeStyle='#91774f';c.lineWidth=5;c.strokeRect(9,14,238,228);
+    c.fillStyle='#5a5444';c.textAlign='center';c.textBaseline='middle';
+    c.font='bold 83px Georgia,serif';c.fillText(text,128,138,210);
+  });
+  const m=mesh(p,plane,standard('#ffffff',{map}),x,y,z);
+  m.scale.set(w,h,1);
+  return m;
+}
+
+// 台座：草甸、浅色夹层、深木封边与落地阴影。
+const floor=mesh(scene,new T.PlaneGeometry(200,200),standard('#435869'),0,-.62,0);
+floor.rotation.x=-Math.PI/2;
+floor.castShadow=false;
+ao(scene,0,-.614,0,11,8);
+const base=group(world);
+box(base,0,-.38,0,8.8,.43,5.6,M.walnut,.22);
+box(base,0,-.227,0,8.77,.047,5.57,M.timber,.12);
+box(base,0,-.105,0,8.68,.23,5.48,M.grass,.17);
+const ground=.01;
+for(const x of [-3.96,3.96]){
+  ball(base,x,-.38,2.793,.052,.052,.018,M.brass);
+}
+
+// 后墙是独立的微缩建筑剖片；后侧压条遮住断面。
+const cabin=group(world,-.94,ground,-.92);
+box(cabin,0,1.64,-.81,3.88,3.28,.62,M.plaster,.12);
+box(cabin,0,.22,-.465,3.91,.35,.12,M.spruce,.04);
+for(const x of [-1.84,1.84]){
+  box(cabin,x,1.68,-.47,.16,3.23,.15,M.rail);
+}
+box(cabin,0,3.29,-.81,4.03,.14,.81,M.spruce,.06);
+box(cabin,0,3.38,-.81,4.15,.10,.84,M.rail,.045);
+for(const x of [-1.39,1.38]){
+  box(cabin,x,1.86,-.476,.045,2.78,.04,M.chalk,.012);
+}
+
+// 独立门廊与地板。前沿的踏步把路径抬升为半级。
+ao(world,-.94,.019,-.55,4.95,3);
+box(cabin,0,.201,.31,3.94,.40,1.95,M.walnut,.10);
+for(let i=0;i<8;i++){
+  box(cabin,0,.407,-.52+i*.239,3.93,.082,.23,
+      i%3===0?M.timber:M.deck,.025);
+}
+box(cabin,0,.32,1.282,3.88,.07,.055,M.rail,.02);
+box(cabin,-.02,.115,1.53,2.16,.225,.55,M.stone,.075);
+box(cabin,-.02,.23,1.52,2.21,.073,.55,M.deck,.055);
+ao(cabin,-.02,.017,1.59,2.66,.87);
+
+// 拱门使用同一半圆基准构造三层门套。
+function arch(p,x,bottom,z,w,h,d,material){
+  const r=w/2, spring=h-r;
+  const s=new T.Shape();
+  s.moveTo(-r,0);s.lineTo(r,0);s.lineTo(r,spring);
+  s.absarc(0,spring,r,0,Math.PI,false);
+  s.lineTo(-r,0);s.closePath();
+  const g=new T.ExtrudeGeometry(s,{
+    depth:d,curveSegments:32,bevelEnabled:true,
+    bevelSize:.019,bevelThickness:.016,bevelSegments:3
+  });
+  g.center();
+  return mesh(p,g,material,x,bottom+h/2,z);
+}
+const door=group(cabin,-.1,.445,-.397);
+arch(door,0,0,0,1.76,2.46,.16,M.walnut);
+arch(door,0,.028,.092,1.61,2.34,.09,M.timber);
+arch(door,0,.04,.15,1.49,2.24,.085,M.door);
+box(door,0,.60,.208,1.22,.95,.068,M.panel,.075);
+box(door,0,.6,.254,1.08,.81,.043,M.door,.065);
+for(const x of [-.35,0,.35]){
+  box(door,x,.60,.278,.015,.69,.012,M.panel,.004);
+}
+const amberGlass=glaze('#e8bd7c',{
+  emissive:'#ffbb68',emissiveIntensity:.55,roughness:.22
+});
+const win=group(door,0,1.58,.23);
+ball(win,0,0,0,.44,.44,.035,amberGlass);
+ring(win,0,0,.014,.444,.058,M.walnut);
+ring(win,0,0,.055,.413,.018,M.brass);
+for(const angle of [-.67,.67]){
+  const bar=box(win,0,0,.065,.038,.82,.045,M.rail,.014);
+  bar.rotation.z=angle;
+}
+box(door,.57,1.02,.233,.13,.32,.045,M.brass,.042);
+ball(door,.57,1.06,.308,.092,.088,.078,M.brass);
+badge(cabin,1.35,1.92,-.403,'松 隐',.59,.27);
+const mat=group(cabin,-.15,.455,.76);
+mat.rotation.y=-.047;
+box(mat,0,.023,0,1.42,.052,.61,M.panel,.04);
+const rug=mesh(mat,plane,standard('#fff7e5',{map:matTexture,roughness:.99}),0,.051,0);
+rug.rotation.x=-Math.PI/2;rug.scale.set(1.39,.589,1);
+for(const side of [-1,1])for(let i=0;i<14;i++){
+  box(mat,side*.716,.028,(i-6.5)*.04,.07,.025,.016,M.deck,.008);
+}
+
+// 承重体系：柱鞋 → 车削圆柱 → 横梁 → 后墙系梁。
+const frontZ=1.09, beamY=2.92;
+for(const x of [-1.68,1.68]){
+  ao(cabin,x,.451,frontZ,.57,.52);
+  box(cabin,x,.519,frontZ,.37,.17,.36,M.stone,.052);
+  turned(cabin,x,1.735,frontZ,[
+    [.0,0],[.145,0],[.154,.06],[.126,.14],[.106,.25],
+    [.105,1.98],[.125,2.09],[.151,2.13],[.145,2.26],[0,2.26]
+  ],M.timber);
+  for(const y of [.765,2.68])ring(cabin,x,y,frontZ,.118,.018,M.brass,true);
+  rod(cabin,[x,2.46,frontZ],[x-Math.sign(x)*.39,2.87,frontZ],.057,M.rail);
+  box(cabin,x,3.05,.25,.16,.16,1.89,M.rail);
+}
+box(cabin,0,beamY,frontZ,3.89,.18,.22,M.walnut,.05);
+box(cabin,0,3.22,-.48,3.9,.18,.21,M.rail);
+
+// 松针瓦：有中脊、微翻边与圆钝尖端的实体双面叶片。
+// 局部 z 从根到尖，y 向上。每排搭压下一排的根部。
+function needleGeometry(){
+  const pos=[],idx=[];
+  const rows=18,cols=6;
+  for(let side=0;side<2;side++){
+    for(let i=0;i<=rows;i++){
+      const t=i/rows;
+      const width=(.69+.31*Math.sin(Math.PI*t))
+        *(1-.965*Math.pow(t,4.6));
+      for(let j=0;j<=cols;j++){
+        const u=j/cols*2-1;
+        const ridge=(1-Math.abs(u))*.10*Math.sin(.3+t*2.55);
+        const curl=.036*u*u-.11*t*t;
+        pos.push(u*width,curl+ridge-side*.052,t);
+      }
+    }
+  }
+  const layer=(rows+1)*(cols+1);
+  const quad=(a,b,c,d)=>idx.push(a,b,d,b,c,d);
+  for(let i=0;i<rows;i++)for(let j=0;j<cols;j++){
+    const a=i*(cols+1)+j,b=a+cols+1;
+    quad(a,b,b+1,a+1);
+    quad(a+layer,a+1+layer,b+1+layer,b+layer);
+  }
+  for(let i=0;i<rows;i++){
+    const a=i*(cols+1),b=a+cols+1;
+    quad(a,a+layer,b+layer,b);
+    quad(a+cols,b+cols,b+cols+layer,a+cols+layer);
+  }
+  for(let j=0;j<cols;j++){
+    quad(j,j+1,j+1+layer,j+layer);
+    const k=rows*(cols+1)+j;
+    quad(k,k+layer,k+layer+1,k+1);
+  }
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  g.setIndex(idx);g.computeVertexNormals();
+  return g;
+}
+const needle=needleGeometry();
+const pine=['#365e55','#446f60','#517766','#3d695c','#4e7362'].map(c=>glaze(c,{
+  roughness:.48,clearcoat:.30
+}));
+const roof=group(cabin,0,3.33,-.75);
+roof.rotation.x=.158;
+box(roof,0,-.026,.94,4.23,.13,2.05,M.spruce,.07);
+for(let row=0;row<3;row++){
+  for(let i=0;i<15;i++){
+    const x=(i-7)*.288+(row%2)*.068;
+    const z=row*.585;
+    const tile=mesh(roof,needle,pick(pine),x,.14-row*.039,z);
+    tile.scale.set(.207,1,.99+between(-.045,.065));
+    tile.rotation.y=x*.019+between(-.014,.014);
+  }
+}
+box(roof,0,.17,-.014,4.35,.15,.19,M.spruce,.07);
+
+// 接露松针向左伸出，池心由针尖世界坐标确定。
+const spout=mesh(roof,needle,pine[2],-2.02,.09,1.23);
+spout.rotation.y=-.57;
+spout.scale.set(.17,1,1.03);
+world.updateMatrixWorld(true);
+const tip=spout.localToWorld(V(0,-.105,1));
+const pool=group(world,tip.x,.018,tip.z);
+ao(pool,0,.003,0,1.56,1.32);
+const bowl=turned(pool,0,.17,0,[
+  [0,0],[.44,0],[.58,.07],[.65,.23],[.635,.31],
+  [.595,.34],[.549,.32],[.516,.24],[.46,.12],[0,.10]
+],M.stone,64);
+bowl.scale.z=.85;
+const poolY=.267;
+ball(pool,0,poolY,0,.545,.025,.464,M.water);
+const rippleM=new T.MeshBasicMaterial({
+  color:'#bee5dd',transparent:true,opacity:0,depthWrite:false
+});
+const ripples=[0,1].map(i=>{
+  const m=ring(pool,0,poolY+.027,0,1,.022,rippleM.clone(),true);
+  m.castShadow=false;return m;
+});
+const drop=ball(world,tip.x,tip.y-.04,tip.z,.052,.09,.052,M.drop);
+const bead=ball(world,tip.x,tip.y-.018,tip.z,.061,.065,.061,M.drop);
+
+for(let i=0;i<7;i++){
+  const a=between(2.0,4.85);
+  ball(pool,.64*Math.cos(a),.085,.54*Math.sin(a),
+    between(.10,.19),between(.07,.115),.115,M.moss);
+}
+
+// 篱笆缺口与折线路径：石板各有独立外轮廓。
+function flagstone(parent,x,y,z,w,d,angle,m){
+  const shape=new T.Shape();
+  const pts=[];
+  for(let i=0;i<8;i++){
+    const a=TAU*i/8+.14;
+    pts.push(new T.Vector2(Math.cos(a)*w*.47*between(.88,1.08),
+      Math.sin(a)*d*.47*between(.88,1.08)));
+  }
+  const mid=(a,b)=>a.clone().lerp(b,.5);
+  const first=mid(pts[7],pts[0]);shape.moveTo(first.x,first.y);
+  pts.forEach((p,i)=>{
+    const e=mid(p,pts[(i+1)%8]);shape.quadraticCurveTo(p.x,p.y,e.x,e.y);
+  });
+  const g=new T.ExtrudeGeometry(shape,{
+    depth:.065,bevelSize:.034,bevelThickness:.024,bevelSegments:3
+  });
+  g.center();
+  const q=mesh(parent,g,m,x,y,z);
+  q.rotation.set(-Math.PI/2,0,angle);
+  return q;
+}
+const paving=['#b7bfbb','#c2c4bb','#acb6b8'].map(mineral);
+[
+  [-3.95,1.94,.79,.57,.12],[-3.29,2.04,.74,.68,-.19],
+  [-2.60,2.14,.76,.67,.13],[-1.94,1.95,.75,.68,.25],
+  [-1.37,1.60,.75,.65,.43],[-1.05,1.17,.86,.56,.09]
+].forEach(([x,z,w,d,a],i)=>{
+  ao(world,x,.019,z,w*1.17,d*1.18);
+  flagstone(world,x,.071,z,w,d,a,paving[i%3]);
+});
+const fence=group(world,-3.98,.015,-.15);
+for(const z of [-1.76,-1.25,-.74,-.23,.28,.79,1.28]){
+  const h=.73+between(-.03,.07);
+  const post=group(fence,0,0,z);
+  post.rotation.x=between(-.028,.028);
+  box(post,0,h*.5,0,.115,h,.175,M.chalk,.05);
+  ball(post,0,h-.018,0,.058,.076,.088,M.chalk);
+}
+for(const h of [.24,.54])box(fence,.022,h,-.24,.106,.105,3.2,M.chalk);
+box(world,-3.98,.36,2.48,.14,.71,.18,M.chalk);
+ball(world,-3.98,.72,2.48,.076,.083,.095,M.chalk);
+
+// 低半级碎石花槽：石屑使用实例化，节省 draw calls。
+const trough=group(world,-.21,.017,2.08);
+trough.rotation.y=-.11;
+ao(trough,0,.002,0,1.81,.83);
+box(trough,0,.113,0,1.47,.215,.58,M.rail,.065);
+box(trough,0,.224,0,1.35,.036,.47,M.loam,.055);
+for(const z of [-.27,.27])box(trough,0,.244,z,1.49,.076,.072,M.deck,.026);
+for(const x of [-.704,.704])box(trough,x,.244,0,.07,.076,.53,M.deck,.026);
+const dummy=new T.Object3D();
+const gravel=new T.InstancedMesh(unitBall,M.stone,68);
+for(let i=0;i<68;i++){
+  dummy.position.set(between(-.63,.63),between(.24,.27),between(-.195,.195));
+  dummy.scale.set(between(.035,.074),between(.022,.043),between(.034,.061));
+  dummy.rotation.y=between(0,TAU);dummy.updateMatrix();
+  gravel.setMatrixAt(i,dummy.matrix);
+  gravel.setColorAt(i,new T.Color(pick(['#e4d8bd','#ced1bd','#afa999'])));
+}
+trough.add(gravel);
+for(const x of [-.49,.14,.46]){
+  for(let j=0;j<5;j++){
+    const a=j*TAU/5+x;
+    const leaf=ball(trough,x+.056*Math.cos(a),.33,.06*Math.sin(a),
+      .047,.103,.033,M.wax);
+    leaf.rotation.z=-.64*Math.cos(a);
+    leaf.rotation.x=.64*Math.sin(a);
+  }
+}
+
+// 独立观花架：通透双层，三个空盆均有真实内壁。
+const rack=group(world,2.67,.017,-.49);
+rack.rotation.y=-.075;
+ao(rack,0,.002,0,2.76,1.55);
+for(const x of [-.97,.97])for(const z of [-.42,.42]){
+  box(rack,x,.621,z,.13,1.25,.14,M.timber,.035);
+  box(rack,x,.077,z,.15,.145,.16,M.iron,.029);
+}
+for(const level of [.34,1.23]){
+  box(rack,0,level-.053,0,2.06,.12,.85,M.rail,.04);
+  for(let i=0;i<4;i++){
+    box(rack,0,level+.025,-.393+i*.262,2.24,.079,.252,M.deck,.026);
+  }
+}
+rod(rack,[-.91,.43,-.42],[.91,1.16,-.42],.045,M.rail);
+function pot(p,x,bottom,z,r,h,m){
+  const q=turned(p,x,bottom+h*.5,z,[
+    [0,0],[r*.60,0],[r*.66,h*.06],[r*.90,h*.76],
+    [r,h*.80],[r*1.015,h*.94],[r*.98,h],[r*.84,h],
+    [r*.81,h*.91],[r*.78,h*.78],[r*.5,h*.16],[0,h*.16]
+  ],m);
+  return q;
+}
+const shelf=.405,table=1.295;
+pot(rack,-.67,shelf,.04,.245,.38,M.terra);
+pot(rack,-.04,shelf,.12,.206,.30,mineral('#cda185'));
+pot(rack,.64,shelf,-.025,.266,.406,mineral('#b77860'));
+badge(rack,.49,1.167,.443,'月 下',.44,.149);
+
+// 乳白圆灯，细金属提梁与暖色光晕。
+const lamp=group(rack,-.65,table,-.04);
+turned(lamp,0,.087,0,[
+  [0,0],[.216,0],[.226,.04],[.195,.10],[.139,.13],[.13,.174],[0,.174]
+],M.iron);
+ball(lamp,0,.411,0,.271,.272,.271,M.bulb);
+ring(lamp,0,.164,0,.133,.018,M.brass,true);
+turned(lamp,0,.679,0,[[0,0],[.102,0],[.098,.035],[.055,.066],[0,.067]],M.brass);
+tube(lamp,[[-.215,.19,0],[-.302,.48,0],[-.203,.79,0],
+  [0,.86,0],[.203,.79,0],[.302,.48,0],[.215,.19,0]],.017,M.iron);
+const lampLight=point(lamp,0,.52,.23,'#ffd597',9,7);
+point(door,0,1.47,.57,'#ffc183',2.1,3.7);
+const glowMat=new T.SpriteMaterial({
+  map:halo,color:'#ffce88',transparent:true,opacity:.23,
+  blending:T.AdditiveBlending,depthWrite:false
+});
+const glow=new T.Sprite(glowMat);
+glow.position.y=.411;glow.scale.set(1.22,1.22,1);
+lamp.add(glow);
+
+// 昙花从独立椭圆种植钵伸出，三只小陶盆依然是空的。
+const plant=group(rack,.48,table,.04);
+const planter=turned(plant,0,.137,0,[
+  [0,0],[.235,0],[.29,.044],[.342,.19],
+  [.339,.255],[.315,.274],[.28,.268],[.26,.19],[0,.17]
+],glaze('#657e79'));
+planter.scale.z=.76;
+ball(plant,0,.249,0,.288,.035,.207,M.loam);
+const stemMat=standard('#668367');
+tube(plant,[[0,.25,0],[.034,.50,-.03],[-.019,.71,0],
+  [.08,.87,.04],[.105,1.00,.086]],.043,stemMat);
+const cactus=glaze('#638a72',{roughness:.55,clearcoat:.20});
+for(const [x,y,z,rz,rx,l] of [
+  [-.14,.49,0,.72,.09,.31],[.166,.57,-.07,-.69,-.26,.32],
+  [-.18,.76,-.02,.92,-.21,.24],[.25,.83,-.08,-.86,-.31,.24]
+]){
+  const q=ball(plant,x,y,z,.112,l,.033,cactus);
+  q.rotation.set(rx,0,rz);
+  const vein=ball(q,0,.015,.86,.048,.79,.28,stemMat);
+  vein.castShadow=false;
+}
+// 花瓣从窄根展开，碗状弯曲；表里异向受光而非球块叠花。
+function petalMesh(){
+  const v=[],idx=[];
+  for(let i=0;i<=16;i++){
+    const t=i/16;
+    const w=Math.pow(Math.max(0,Math.sin(Math.PI*t)),.76)*(.59+.52*t)+.012;
+    for(let j=0;j<=8;j++){
+      const u=j/4-1;
+      v.push(u*w,t,
+        .37*t*t-.15*Math.sin(Math.PI*t)+.13*u*u*Math.sin(Math.PI*t));
+    }
+  }
+  for(let i=0;i<16;i++)for(let j=0;j<8;j++){
+    const a=i*9+j;idx.push(a,a+1,a+9,a+1,a+10,a+9);
+  }
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(v,3));
+  g.setIndex(idx);g.computeVertexNormals();return g;
+}
+const petalGeo=petalMesh();
+const petals=['#e4b5ad','#f4dcce','#fff3dd'].map(c=>glaze(c,{
+  side:T.DoubleSide,roughness:.48,clearcoat:.17
+}));
+const flower=group(plant,.105,.985,.086);
+flower.rotation.set(.66,.12,-.19);
+const whorls=[];
+for(let layer=0;layer<3;layer++){
+  const count=[11,12,9][layer];
+  for(let i=0;i<count;i++){
+    const pivot=group(flower);
+    pivot.rotation.y=i*TAU/count+layer*.37;
+    const q=mesh(pivot,petalGeo,petals[layer],0,layer*.016,0);
+    const len=[.54,.465,.328][layer];
+    q.scale.set([.065,.091,.07][layer],len,len);
+    const spread=[1.16,.86,.58][layer]+between(-.085,.085);
+    whorls.push({q,spread,phase:i*.52});
+  }
+}
+const gold=standard('#efc067',{roughness:.57});
+ball(flower,0,.115,0,.105,.08,.104,gold);
+for(let i=0;i<13;i++){
+  let a=i*2.4,r=.085*Math.sqrt((i+1)/13);
+  const x=r*Math.cos(a),z=r*Math.sin(a),h=between(.181,.251);
+  rod(flower,[x*.4,.106,z*.4],[x,h,z],.008,M.cream);
+  ball(flower,x,h,z,.018,.024,.015,gold);
+}
+
+// 夜蛾的两对翅与触须。
+const moth=group(plant);
+const wings=[];
+const silk=glaze('#d6b793',{roughness:.68,clearcoat:.12});
+for(const s of [-1,1]){
+  const hinge=group(moth);
+  const fore=ball(hinge,s*.097,.019,0,.116,.021,.066,silk);
+  fore.rotation.y=-s*.49;
+  ball(hinge,s*.07,0,.072,.073,.015,.052,M.ear);
+  ball(hinge,s*.131,.04,-.014,.024,.006,.02,M.rail);
+  wings.push(hinge);
+  tube(moth,[[s*.013,.012,-.065],[s*.023,.038,-.093],
+    [s*.049,.062,-.112]],.005,M.rail);
+}
+ball(moth,0,0,0,.027,.033,.09,M.walnut);
+
+// 白狐以脚底为呼吸缩放支点；尖耳用圆角贝塞尔轮廓。
+const fox=group(world,.78,.022,1.03);
+fox.rotation.y=.31;
+ao(fox,.06,0,.015,1.45,1.06);
+const animal=group(fox);
+function earShape(){
+  const s=new T.Shape();
+  s.moveTo(-.194,-.119);
+  s.quadraticCurveTo(-.132,.11,-.043,.317);
+  s.quadraticCurveTo(-.018,.37,.012,.332);
+  s.quadraticCurveTo(.158,.158,.188,-.075);
+  s.quadraticCurveTo(.042,-.178,-.194,-.119);
+  const g=new T.ExtrudeGeometry(s,{
+    depth:.085,bevelEnabled:true,bevelThickness:.032,
+    bevelSize:.027,bevelSegments:4,curveSegments:12
+  });
+  g.center();return g;
+}
+const earsGeo=earShape();
+ball(animal,0,.385,-.04,.344,.405,.296,M.fox);
+ball(animal,0,.39,.177,.217,.298,.123,M.cream);
+for(const s of [-1,1]){
+  ball(animal,s*.193,.094,.178,.13,.095,.15,M.paw);
+  ball(animal,s*.158,.242,.182,.087,.168,.088,M.fox);
+}
+const tail=group(animal,.182,.167,-.105);
+const plume=ball(tail,.245,.10,.112,.183,.18,.38,M.fox);
+plume.rotation.set(-.13,.65,-.24);
+const tuft=ball(tail,.387,.116,.34,.128,.121,.198,M.cream);
+tuft.rotation.y=.59;
+const head=group(animal,0,.792,.014);
+head.rotation.z=-.065;
+ball(head,0,.014,0,.365,.283,.283,M.fox);
+for(const s of [-1,1]){
+  const cheek=ball(head,s*.217,-.079,.12,.181,.12,.129,M.fox);
+  cheek.rotation.z=s*.22;
+}
+const ears=[];
+for(const s of [-1,1]){
+  const e=group(head,s*.215,.229,-.049);
+  e.rotation.z=-s*.18;ears.push(e);
+  mesh(e,earsGeo,M.fox);
+  const inside=mesh(e,earsGeo,M.ear,0,.015,.067);
+  inside.scale.set(.60,.69,.31);
+}
+const eyes=[];
+for(const s of [-1,1]){
+  const eye=group(head,s*.143,.031,.247);
+  eyes.push(eye);
+  ball(eye,0,0,0,.032,.043,.021,M.ink);
+  ball(eye,-.008,.014,.018,.008,.009,.005,M.cream);
+}
+ball(head,0,-.075,.243,.144,.098,.121,M.cream);
+ball(head,0,-.046,.35,.052,.034,.031,M.ink);
+tube(head,[[0,-.073,.349],[0,-.091,.347],[-.028,-.102,.337]],
+  .006,M.walnut);
+
+// 苔簇只沿边界和器物脚边生长，留出石径负空间。
+const greens=['#7a9072','#8d9f7d','#a0a785'].map(mineral);
+for(const [x,z,size] of [
+  [-3.50,-1.76,.65],[-3.47,-.62,.43],[1.6,-1.82,.51],
+  [3.59,-1.78,.46],[3.72,.35,.38],[2.85,1.59,.34],
+  [1.83,2.00,.27],[-2.44,-2.05,.56],[-1.43,2.46,.22]
+]){
+  const g=group(world,x,.018,z);
+  for(let i=0;i<5;i++){
+    const a=i*2.4;
+    ball(g,Math.cos(a)*size*.37,.03,Math.sin(a)*size*.28,
+      size*between(.32,.56),size*between(.21,.39),
+      size*between(.29,.48),pick(greens));
+  }
+  for(let i=0;i<3;i++){
+    const q=ball(g,between(-.13,.13),size*.36,between(-.12,.12),
+      .045,size*between(.25,.48),.035,M.wax);
+    q.rotation.z=between(-.86,.86);
+  }
+}
+
+// 手写控制器：锁定 30° 视场，仅调整镜头距离与有限观察角。
+const home={yaw:.225,pitch:.395,zoom:1};
+const target={...home},view={...home};
+const pointers=new Map();
+let lastSpan=0;
+const reset=()=>Object.assign(target,home);
+function bounds(){
+  target.yaw=clamp(target.yaw,-.62,.73);
+  target.pitch=clamp(target.pitch,.245,.71);
+  target.zoom=clamp(target.zoom,.77,1.45);
+}
+function span(){
+  const [a,b]=[...pointers.values()];
+  return Math.hypot(a.x-b.x,a.y-b.y);
+}
+canvas.addEventListener('pointerdown',e=>{
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pointers.size===2)lastSpan=span();
+});
+canvas.addEventListener('pointermove',e=>{
+  const prev=pointers.get(e.pointerId);
+  if(!prev)return;
+  const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pointers.size===1){
+    target.yaw-=dx*.004;
+    target.pitch+=dy*.003;
+  }else if(pointers.size===2){
+    const next=span();
+    if(next>5&&lastSpan>5)target.zoom*=lastSpan/next;
+    lastSpan=next;
+  }
+  bounds();
+});
+for(const event of ['pointerup','pointercancel','lostpointercapture']){
+  canvas.addEventListener(event,e=>pointers.delete(e.pointerId));
+}
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  target.zoom*=Math.exp(clamp(e.deltaY,-120,120)*.0013);
+  bounds();
+},{passive:false});
+canvas.addEventListener('dblclick',reset);
+canvas.addEventListener('keydown',e=>{
+  switch(e.key){
+    case 'ArrowLeft':target.yaw-=.075;break;
+    case 'ArrowRight':target.yaw+=.075;break;
+    case 'ArrowUp':target.pitch+=.045;break;
+    case 'ArrowDown':target.pitch-=.045;break;
+    case '+':case '=':target.zoom*=.94;break;
+    case '-':target.zoom*=1.06;break;
+    case 'Home':reset();break;
+    default:return;
+  }
+  e.preventDefault();bounds();
+});
+
+// 全屏微距焦带。只在画幅上下缘混入少量软焦，
+// 保留中央狐眼、木纹、花蕊和水滴的像素锐度。
+const rt=new T.WebGLRenderTarget(1,1,{
+  type:T.HalfFloatType,depthBuffer:true
+});
+rt.samples=Math.min(4,renderer.capabilities.maxSamples||0);
+const postScene=new T.Scene();
+const postCamera=new T.OrthographicCamera(-1,1,1,-1,0,1);
+const post=new T.ShaderMaterial({
+  uniforms:{
+    image:{value:rt.texture},
+    pixel:{value:new T.Vector2(1,1)}
+  },
+  vertexShader:`
+    varying vec2 uv0;
+    void main(){
+      uv0=uv;
+      gl_Position=vec4(position.xy,0.,1.);
+    }`,
+  fragmentShader:`
+    uniform sampler2D image;
+    uniform vec2 pixel;
+    varying vec2 uv0;
+    void main(){
+      float dist=abs(uv0.y-.49+(uv0.x-.5)*.045);
+      float radius=smoothstep(.18,.53,dist)*2.65;
+      vec2 d=pixel*radius;
+      vec3 c=texture2D(image,uv0).rgb*.28;
+      for(int i=0;i<8;i++){
+        float a=float(i)*.78539816;
+        c+=texture2D(image,uv0+d*vec2(cos(a),sin(a))).rgb*.09;
+      }
+      float vignette=1.-.14*smoothstep(.26,.76,length(uv0-.5));
+      gl_FragColor=vec4(c*vignette,1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+  depthTest:false,depthWrite:false
+});
+postScene.add(new T.Mesh(new T.PlaneGeometry(2,2),post));
+let fit=16;
+function resize(){
+  const w=innerWidth,h=innerHeight;
+  renderer.setSize(w,h,false);
+  camera.aspect=w/h;
+  camera.updateProjectionMatrix();
+  const px=new T.Vector2();
+  renderer.getDrawingBufferSize(px);
+  rt.setSize(px.x,px.y);
+  post.uniforms.pixel.value.set(1/px.x,1/px.y);
+  // 用横纵两方向同时约束构图，竖屏也保留完整台座。
+  fit=Math.max(12.8,5.18/(Math.tan(Math.PI/12)*camera.aspect)+1.6);
+}
+addEventListener('resize',resize);
+resize();
+
+const focus=V(0,1.39,-.02);
+const clock=new T.Clock();
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let time=0;
+function animate(){
+  requestAnimationFrame(animate);
+  const dt=Math.min(clock.getDelta(),.05);
+  time+=dt*(reduced?.32:1);
+  const t=time;
+  const damp=1-Math.pow(.93,dt*60);
+  for(const k of ['yaw','pitch','zoom'])view[k]+=(target[k]-view[k])*damp;
+  const dist=fit*view.zoom,flat=dist*Math.cos(view.pitch);
+  camera.position.set(
+    focus.x+flat*Math.sin(view.yaw),
+    focus.y+dist*Math.sin(view.pitch),
+    focus.z+flat*Math.cos(view.yaw)
+  );
+  camera.lookAt(focus);
+
+  // 露珠先凝结，再自由下落，撞水后才产生两道错峰涟漪。
+  const period=4.9,phase=t%period;
+  const detach=3.12,flight=.72,impact=detach+flight;
+  const fall=clamp((phase-detach)/flight,0,1);
+  const growth=clamp(phase/detach,0,1);
+  bead.visible=phase<detach;
+  let b=.019+.044*growth;
+  bead.scale.set(b,b*(1+.54*growth*growth),b);
+  bead.position.y=tip.y-b*.9;
+  drop.visible=phase>=detach&&phase<impact;
+  drop.position.y=T.MathUtils.lerp(tip.y-.08,pool.position.y+poolY+.035,fall*fall);
+  const stretch=1.34+.57*fall;
+  drop.scale.set(.059/Math.sqrt(stretch),.059*stretch,.059/Math.sqrt(stretch));
+  for(let i=0;i<2;i++){
+    const u=(phase-impact-i*.17)/.91;
+    const q=ripples[i];
+    q.visible=u>=0&&u<1;
+    if(q.visible){
+      const r=.055+.44*(1-Math.pow(1-u,1.4));
+      q.scale.set(r,r*.84,1);
+      q.material.opacity=.62*(1-u)*(1-u);
+    }
+  }
+
+  const breath=1+.018*Math.sin(t*2.02);
+  animal.scale.set(1/Math.sqrt(breath),breath,1/Math.sqrt(breath));
+  const hear=Math.max(0,phase-impact);
+  const twitch=phase>=impact?Math.sin(hear*16)*Math.exp(-hear*6)*.21:0;
+  ears[0].rotation.z=.18+twitch;
+  ears[1].rotation.z=-.18-.028*Math.sin(t*.84);
+  head.rotation.y=-.13+.059*Math.sin(t*.65);
+  tail.rotation.z=.049*Math.sin(t*1.28-.7);
+  const blink=Math.pow(Math.max(0,Math.cos(t*1.11+2)),80);
+  for(const e of eyes)e.scale.y=1-.93*blink;
+  plant.rotation.z=.014*Math.sin(t*1.07+.71);
+  for(const {q,spread,phase:p} of whorls){
+    q.rotation.x=spread-.23*Math.exp(-t*.45)+.016*Math.sin(t*.87+p);
+  }
+  const a=t*1.43+.3;
+  moth.position.set(.105+.47*Math.cos(a),1.26+.123*Math.sin(2*a+.3),
+    .14+.35*Math.sin(a));
+  moth.rotation.y=-a;
+  moth.rotation.z=.16*Math.sin(a*2.1);
+  const flap=.29+.71*Math.sin(t*29);
+  wings[0].rotation.z=-flap;wings[1].rotation.z=flap;
+  lampLight.intensity=9+.12*Math.sin(t*1.37)+.055*Math.sin(t*2.73);
+
+  renderer.setRenderTarget(rt);
+  renderer.render(scene,camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene,postCamera);
+}
+animate();
+</script>
+</body>
+</html>

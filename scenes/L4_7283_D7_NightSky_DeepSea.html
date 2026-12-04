@@ -1,0 +1,1400 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>最后一束薰衣草</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+  body { background: #ddd3e6; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  canvas:focus-visible { outline: 2px solid #806b92; outline-offset: -5px; }
+  .fallback {
+    position: fixed; inset: 0; display: grid; place-items: center;
+    padding: 2rem; color: #655370; text-align: center; font: 16px/1.6 system-ui;
+  }
+</style>
+</head>
+<body>
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+import * as T from './three.module.min.js';
+
+const scene = new T.Scene();
+const backdrop = 0xded5e8;
+scene.background = new T.Color(backdrop);
+scene.fog = new T.Fog(backdrop, 31, 65);
+
+let renderer;
+try {
+  renderer = new T.WebGLRenderer({ antialias: true, alpha: false });
+} catch {
+  const message = document.createElement('p');
+  message.className = 'fallback';
+  message.textContent = '这个浏览器未能启动 WebGL，暂时无法打开薰衣草工坊。';
+  document.body.append(message);
+  throw new Error('WebGL unavailable');
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+renderer.outputColorSpace = T.SRGBColorSpace;
+renderer.toneMapping = T.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.13;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+
+const canvas = renderer.domElement;
+canvas.tabIndex = 0;
+canvas.setAttribute('aria-label',
+  '双层薰衣草线轴工坊。拖动或用方向键环绕，滚轮或加减键缩放，Home 键复位。');
+document.body.append(canvas);
+
+const V = (x, y, z) => new T.Vector3(x, y, z);
+const P = a => Array.isArray(a) ? V(...a) : a;
+const { PI, sin, cos, sqrt, pow } = Math;
+const TAU = PI * 2;
+const clamp = T.MathUtils.clamp;
+const Y = V(0, 1, 0);
+let seed = 301125;
+function rand() {
+  seed = (1664525 * seed + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
+const between = (a, b) => a + (b - a) * rand();
+const pick = a => a[Math.floor(rand() * a.length)];
+
+function lightPanel(studio, color, strength, width, height, x, y, z) {
+  const m = new T.Mesh(
+    new T.PlaneGeometry(width, height),
+    new T.MeshBasicMaterial({ color: new T.Color(color).multiplyScalar(strength), side: T.DoubleSide })
+  );
+  m.position.set(x, y, z);
+  m.lookAt(0, 0, 0);
+  studio.add(m);
+}
+const studio = new T.Scene();
+studio.background = new T.Color(0xeae0e8);
+lightPanel(studio, 0xffeee1, 3.0, 13, 9, 7, 11, 7);
+lightPanel(studio, 0xc8c9f3, 1.5, 11, 12, -10, 3, 1);
+lightPanel(studio, 0xffd8bd, 1.9, 8, 7, 2, 5, -10);
+const pmrem = new T.PMREMGenerator(renderer);
+const environment = pmrem.fromScene(studio, 0.075, 0.1, 40);
+scene.environment = environment.texture;
+pmrem.dispose();
+studio.traverse(o => {
+  if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); }
+});
+
+scene.add(new T.HemisphereLight(0xfff4ed, 0xbfb4d1, 1.48));
+const key = new T.DirectionalLight(0xffe8d4, 2.25);
+key.position.set(-4, 10, 6);
+key.target.position.set(0, 0, 0);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, {
+  left: -8.3, right: 8.3, top: 7.5, bottom: -7.5, near: 0.3, far: 25
+});
+key.shadow.bias = -0.00023;
+key.shadow.normalBias = 0.022;
+key.shadow.camera.updateProjectionMatrix();
+scene.add(key, key.target);
+
+const bounce = new T.DirectionalLight(0xecddff, 0.46);
+bounce.position.set(6, -4, 2);
+scene.add(bounce);
+const rim = new T.DirectionalLight(0xfbe0f1, 0.76);
+rim.position.set(2, 5, -7);
+scene.add(rim);
+
+// All surface marks are painted in memory.
+function painted(size, draw, repeat = false) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  draw(c.getContext('2d'), size);
+  const t = new T.CanvasTexture(c);
+  t.colorSpace = T.SRGBColorSpace;
+  t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  if (repeat) t.wrapS = t.wrapT = T.RepeatWrapping;
+  return t;
+}
+const woodMap = painted(256, (c, n) => {
+  c.fillStyle = '#f0dfd0';
+  c.fillRect(0, 0, n, n);
+  for (let k = 0; k < 104; k++) {
+    const y = between(-7, n + 7);
+    c.strokeStyle = k % 4 ? `rgba(101,59,42,${between(.025,.115)})`
+                           : 'rgba(255,251,235,.30)';
+    c.lineWidth = between(.45, 2.5);
+    c.beginPath();
+    for (let x = -4; x <= n + 4; x += 4) {
+      const p = y + sin(x * TAU / n + k * .77) * (1 + k % 5)
+                  + sin(x * 2 * TAU / n + k) * 1.3;
+      if (x === -4) c.moveTo(x, p); else c.lineTo(x, p);
+    }
+    c.stroke();
+  }
+  for (const [x,y] of [[57,84],[194,177]]) {
+    for (let i = 1; i <= 6; i++) {
+      c.strokeStyle = `rgba(113,71,57,${.13 - i * .013})`;
+      c.beginPath();
+      c.ellipse(x, y, 3 + i * 5, 1 + i * 1.6, -.1, 0, TAU);
+      c.stroke();
+    }
+  }
+}, true);
+
+const endMap = painted(256, (c, n) => {
+  c.fillStyle = '#f7e9d9';
+  c.fillRect(0, 0, n, n);
+  for (let j = 1; j < 30; j++) {
+    c.strokeStyle = j % 3 ? 'rgba(132,82,52,.12)' : 'rgba(132,82,52,.22)';
+    c.lineWidth = j % 3 ? 1.15 : 1.8;
+    c.beginPath();
+    for (let i = 0; i <= 100; i++) {
+      const a = i * TAU / 100;
+      const r = 6.15 * j + sin(a * 3 + j * .13) * 2.3 + cos(a * 7) * 1.1;
+      const x = n * .49 + cos(a) * r, y = n * .51 + sin(a) * r;
+      if (!i) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.stroke();
+  }
+});
+
+const clayMap = painted(256, (c, n) => {
+  c.fillStyle = '#f3ebee';
+  c.fillRect(0, 0, n, n);
+  for (let i = 0; i < 43; i++) {
+    const x = between(0,n), y = between(0,n), r = between(8,46);
+    const g = c.createRadialGradient(x,y,0,x,y,r);
+    g.addColorStop(0, i % 2 ? 'rgba(158,128,168,.12)' : 'rgba(255,244,214,.28)');
+    g.addColorStop(1, 'rgba(238,225,232,0)');
+    c.fillStyle = g;
+    c.fillRect(x-r,y-r,2*r,2*r);
+  }
+  for (let i = 0; i < 1800; i++) {
+    c.fillStyle = i % 3 ? 'rgba(83,65,95,.10)' : 'rgba(255,255,245,.35)';
+    c.fillRect(between(0,n), between(0,n), between(.55,1.8), between(.55,2));
+  }
+}, true);
+
+const linenMap = painted(128, (c, n) => {
+  c.fillStyle = '#f4e8d7';
+  c.fillRect(0,0,n,n);
+  for (let i = 0; i < n; i += 3) {
+    c.fillStyle = 'rgba(127,92,72,.15)';
+    c.fillRect(i,0,1,n);
+    c.fillRect(0,i,n,1);
+    c.fillStyle = 'rgba(255,255,245,.43)';
+    c.fillRect(i+1,0,1,n);
+    c.fillRect(0,i+1,n,1);
+  }
+  for (let i=0;i<85;i++) {
+    c.fillStyle = 'rgba(115,80,70,.13)';
+    c.fillRect(between(0,n),between(0,n),between(1,5),1);
+  }
+}, true);
+
+const aoMap = painted(128, (c, n) => {
+  const g = c.createRadialGradient(n/2,n/2,2,n/2,n/2,n/2-2);
+  g.addColorStop(0,'rgba(64,43,70,.64)');
+  g.addColorStop(.32,'rgba(69,48,75,.39)');
+  g.addColorStop(.68,'rgba(77,52,84,.12)');
+  g.addColorStop(1,'rgba(77,52,84,0)');
+  c.fillStyle = g;
+  c.fillRect(0,0,n,n);
+});
+
+const std = (color, extra = {}) => new T.MeshStandardMaterial({color,roughness:.78,...extra});
+const glaze = (color, extra = {}) => new T.MeshPhysicalMaterial({
+  color, roughness:.37, metalness:.025, clearcoat:.49, clearcoatRoughness:.15, ...extra
+});
+const wood = (color, extra={}) => std(color, {map:woodMap,roughness:.69,...extra});
+const M = {
+  wood: [0xd4a67b,0xc9976e,0xe1b38a,0xc28f68,0xdab08b].map(c => wood(c)),
+  lightWood: wood(0xe5c39b),
+  beam: wood(0xae795c),
+  darkWood: wood(0x835b52),
+  cut: std(0xe6baa0,{map:endMap,roughness:.68}),
+  clay: std(0xb6a0c2,{map:clayMap,roughness:.9}),
+  clayDark: std(0x8c779b,{map:clayMap,roughness:.85}),
+  clayEdge: glaze(0xa58eb3,{roughness:.52,clearcoat:.25}),
+  top: std(0xd1bec7,{map:clayMap,roughness:.92}),
+  dust: std(0xe0c7bd,{map:clayMap,roughness:.91}),
+  roof: [0x9f87ac,0xad94b4,0xb39aba,0x967fa6,0xa78cb0].map(c => glaze(c,{roughness:.49,clearcoat:.24})),
+  grass: [0x88957e,0x9fa58a,0xadb094,0x788a77].map(c => std(c)),
+  flower: [0x8872ac,0xa78abb,0xc5a6ce,0x77649b,0xb7a0cd].map(c => glaze(c,{clearcoat:.24})),
+  dryFlower: [0xa28aab,0xb9a0bc,0xc8aac4,0x897696].map(c => std(c,{roughness:.88})),
+  stone: [0xcfbcc8,0xbfaebc,0xe2cec8].map(c => std(c,{map:clayMap})),
+  brass: std(0xc48d59,{metalness:.77,roughness:.32}),
+  pin: std(0x715459,{metalness:.43,roughness:.39}),
+  cotton: std(0xf2e0bd,{roughness:.94}),
+  twist: std(0xcab496,{roughness:.9}),
+  paper: std(0xf2dfbe,{map:linenMap,roughness:.91}),
+  paperDark: std(0xd1aa85,{map:linenMap,roughness:.9}),
+  rose: glaze(0xcb7e91,{roughness:.46,clearcoat:.28}),
+  blush: glaze(0xe59fa0,{roughness:.52}),
+  plum: glaze(0x886fa0,{roughness:.43}),
+  greenPot: glaze(0xa4ac96),
+  cream: glaze(0xffe2bd,{roughness:.46}),
+  squirrel: glaze(0xc28059,{roughness:.51,clearcoat:.27}),
+  squirrelLight: glaze(0xda9e72,{roughness:.51,clearcoat:.26}),
+  tailDark: glaze(0xa66857,{roughness:.5,clearcoat:.25}),
+  hedgehog: glaze(0xd5a885,{roughness:.54,clearcoat:.25}),
+  quill: [0x906866,0xa67e73,0xb28b79,0x795b5f].map(c => glaze(c,{roughness:.54,clearcoat:.2})),
+  ink: glaze(0x49343f,{roughness:.29}),
+};
+const flatBackdrop = std(0xded5e8,{roughness:1});
+const glass = glaze(0xcfb3d5, {
+  transmission:.91, thickness:.22, ior:1.42, roughness:.12,
+  attenuationDistance:.68, attenuationColor:new T.Color(0xd7b0dc)
+});
+
+function mesh(parent, g, material, p=[0,0,0], shadow=true) {
+  const m = new T.Mesh(g,material);
+  m.position.copy(P(p));
+  m.castShadow = shadow;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function group(parent, p=[0,0,0], yaw=0) {
+  const g = new T.Group();
+  g.position.copy(P(p));
+  g.rotation.y = yaw;
+  parent.add(g);
+  return g;
+}
+const world = group(scene);
+const roundCache = new Map();
+const sphere = new T.SphereGeometry(1,28,18);
+const smallSphere = new T.SphereGeometry(1,12,9);
+const unitPad = new T.PlaneGeometry(1,1);
+
+function rounded(w,h,d,r) {
+  const k = [w,h,d,r].join(':');
+  if (roundCache.has(k)) return roundCache.get(k);
+  const b = Math.min(r*.46,w*.23,h*.23,d*.23);
+  const x = w/2-b, y = h/2-b;
+  const a = Math.min(Math.max(r-b,.001),x*.96,y*.96);
+  const s = new T.Shape();
+  s.moveTo(-x+a,-y);
+  s.lineTo(x-a,-y);
+  s.quadraticCurveTo(x,-y,x,-y+a);
+  s.lineTo(x,y-a);
+  s.quadraticCurveTo(x,y,x-a,y);
+  s.lineTo(-x+a,y);
+  s.quadraticCurveTo(-x,y,-x,y-a);
+  s.lineTo(-x,-y+a);
+  s.quadraticCurveTo(-x,-y,-x+a,-y);
+  const g = new T.ExtrudeGeometry(s,{
+    depth:d-2*b, bevelEnabled:true, bevelThickness:b, bevelSize:b,
+    bevelSegments:3, curveSegments:6, steps:1
+  });
+  g.center();
+  roundCache.set(k,g);
+  return g;
+}
+function box(parent,p,w,h,d,r,m) {
+  return mesh(parent,rounded(w,h,d,r),m,p);
+}
+// Broad rounded panels extruded in the horizontal plane.
+function slab(parent,p,w,d,h,r,m) {
+  const o = box(parent,p,w,d,h,r,m);
+  o.rotation.x = -PI/2;
+  return o;
+}
+function ell(parent,p,a,b,c,m,shadow=true) {
+  const o = mesh(parent,sphere,m,p,shadow);
+  o.scale.set(a,b,c);
+  return o;
+}
+function lathe(parent,p,profile,m,segments=64) {
+  const g = new T.LatheGeometry(profile.map(([x,y]) => new T.Vector2(x,y)),segments);
+  g.center();
+  return mesh(parent,g,m,p);
+}
+function disk(parent,p,r,h,m,segments=80) {
+  const e = Math.min(h*.32,r*.18);
+  return lathe(parent,p,[
+    [0,-h/2],[r-e,-h/2],[r-e*.33,-h/2+e*.23],[r,-h/2+e],
+    [r,h/2-e],[r-e*.33,h/2-e*.23],[r-e,h/2],[0,h/2]
+  ],m,segments);
+}
+function ring(parent,p,r,t,m,normal=[0,1,0]) {
+  const o = mesh(parent,new T.TorusGeometry(r,t,10,48),m,p);
+  o.quaternion.setFromUnitVectors(V(0,0,1),P(normal).clone().normalize());
+  return o;
+}
+function beam(parent,a,b,w,d,m) {
+  const delta = P(b).clone().sub(P(a));
+  const o = box(parent,P(a).clone().lerp(P(b),.5),w,delta.length(),d,Math.min(w,d)*.24,m);
+  o.quaternion.setFromUnitVectors(Y,delta.normalize());
+  return o;
+}
+function rod(parent,a,b,r,m,segments=18) {
+  const delta = P(b).clone().sub(P(a));
+  const o = disk(parent,P(a).clone().lerp(P(b),.5),r,delta.length(),m,segments);
+  o.quaternion.setFromUnitVectors(Y,delta.normalize());
+  return o;
+}
+function curve(points) {
+  return new T.CatmullRomCurve3(points.map(P));
+}
+function tube(parent,points,r,m,segments=32,sides=8) {
+  return mesh(parent,new T.TubeGeometry(curve(points),segments,r,sides,false),m);
+}
+function ao(parent,x,y,z,w,d,opacity=.76,rot=0) {
+  const m = new T.MeshBasicMaterial({
+    map:aoMap, transparent:true, opacity, depthWrite:false, polygonOffset:true,
+    polygonOffsetFactor:-1, toneMapped:false
+  });
+  const pad = mesh(parent,unitPad,m,[x,y,z],false);
+  pad.rotation.set(-PI/2,0,rot);
+  pad.scale.set(w,d,1);
+  pad.receiveShadow = false;
+  pad.renderOrder = 1;
+  return pad;
+}
+function sector(parent,r0,r1,a0,a1,y,h,m) {
+  const s = new T.Shape();
+  const a = a0+.007, b = a1-.007;
+  s.moveTo(r1*cos(a),r1*sin(a));
+  s.absarc(0,0,r1,a,b,false);
+  s.lineTo(r0*cos(b),r0*sin(b));
+  s.absarc(0,0,r0,b,a,true);
+  s.closePath();
+  const g = new T.ExtrudeGeometry(s,{
+    depth:h-.016, steps:1, bevelEnabled:true, bevelSize:.008,
+    bevelThickness:.008, bevelSegments:2, curveSegments:8
+  });
+  g.computeBoundingBox();
+  const oldCenter = g.boundingBox.getCenter(V(0,0,0));
+  g.center();
+  const o = mesh(parent,g,m,[oldCenter.x,y,oldCenter.y]);
+  o.rotation.x = PI/2;
+  return o;
+}
+function nail(parent,x,y,z,normal=[0,1,0],r=.022) {
+  const o = disk(parent,[x,y,z],r,.018,M.pin,12);
+  o.quaternion.setFromUnitVectors(Y,P(normal));
+  return o;
+}
+
+// Batch small static marks; animated objects retain their own local pivots.
+const pending = new Map();
+const dummy = new T.Object3D();
+function bead(parent, p, size, m, pitch=0, yaw=0, roll=0) {
+  if (!pending.has(m)) pending.set(m,[]);
+  dummy.position.copy(P(p));
+  dummy.scale.set(...size);
+  dummy.rotation.set(pitch,yaw,roll);
+  dummy.updateMatrix();
+  pending.get(m).push([parent,dummy.matrix.clone()]);
+}
+function bakeBeads() {
+  world.updateMatrixWorld(true);
+  const matrix = new T.Matrix4();
+  for (const [m, items] of pending) {
+    const b = new T.InstancedMesh(smallSphere,m,items.length);
+    items.forEach(([p,a],i) => b.setMatrixAt(i,matrix.multiplyMatrices(p.matrixWorld,a)));
+    b.instanceMatrix.needsUpdate = true;
+    b.castShadow = true;
+    b.receiveShadow = true;
+    b.computeBoundingSphere();
+    scene.add(b);
+  }
+  pending.clear();
+}
+
+const GROUND = .10;
+const floor = mesh(scene,new T.PlaneGeometry(160,160),flatBackdrop,[0,-.63,0],false);
+floor.rotation.x = -PI/2;
+ao(scene,0,-.626,.13,15,10,.75);
+slab(world,[0,-.435,0],11.58,7.36,.29,1.03,M.clayDark);
+slab(world,[0,-.245,0],11.65,7.43,.23,1.08,M.clayEdge);
+slab(world,[0,-.070,0],11.56,7.37,.19,1.05,M.clay);
+slab(world,[0,.042,0],11.46,7.28,.116,1.02,M.top);
+
+// Subtle bare-earth patches establish the ground-level routes.
+[
+  [-2.67,.66,2.25,1.33],[1.47,1.63,2.37,.64],
+  [3.13,.62,1.89,1.39],[.4,-1.65,1.17,.91],
+  [3.59,-1.43,1.68,.57]
+].forEach(([x,z,w,d],i) => {
+  const patch = slab(world,[x,.102,z],w,d,.021,.24,M.dust);
+  patch.rotateZ(i*.11-.12);
+});
+
+function trail(x,z,angle,n,step,width) {
+  for (let i=0;i<n;i++) {
+    const s=i*step;
+    const xx=x+cos(angle)*s, zz=z+sin(angle)*s;
+    const w=width+between(-.1,.13);
+    const b=group(world,[xx,GROUND-.011,zz],-angle);
+    const board=box(b,[0,.056,0],step-.035,.091,w,.063,pick(M.wood));
+    board.rotation.y=between(-.036,.036);
+    board.position.y+=between(-.009,.009);
+    ao(b,0,.018,0,step*1.34,w*1.24,.48);
+    nail(b,0,.105,-w*.34);
+    if (i%3!==1) nail(b,0,.105,w*.34);
+  }
+}
+trail(-.72,1.04,.27,12,.238,.72);
+trail(-3.14,1.17,1.95,6,.232,.61);
+trail(-.34,-1.76,-.13,5,.211,.46);
+
+// SPOOL HOUSE — lower flange, fixed axle, upper flange.
+// All of these live under house, not under the drum's rotor.
+const HX=-2.24, HZ=-.48;
+const house=group(world,[HX,GROUND-.015,HZ]);
+ao(house,0,.019,0,5.34,5.22,.91);
+disk(house,[0,.139,0],2.11,.24,M.beam);
+disk(house,[0,.273,0],2.24,.13,M.cut);
+ring(house,[0,.295,0],2.198,.026,M.lightWood);
+ring(house,[0,.093,0],2.035,.034,M.darkWood);
+
+const lowDeck=.37, upper=1.93;
+for (let i=0;i<21;i++) {
+  const a=TAU*i/21;
+  sector(house,.69,2.12,a,a+TAU/21,lowDeck-.043,.086,M.wood[i%5]);
+  if (i%2===0) {
+    nail(house,1.99*cos(a+.11),lowDeck+.009,1.99*sin(a+.11),[0,1,0],.028);
+  }
+}
+disk(house,[0,1.835,0],1.96,.15,M.beam);
+for (let i=0;i<19;i++) {
+  const a=TAU*i/19;
+  sector(house,.68,1.99,a,a+TAU/19,upper-.035,.07,M.wood[(i+2)%5]);
+}
+
+lathe(house,[0,2.03,0],[
+  [0,-1.65],[.89,-1.65],[.91,-1.61],[.87,-1.54],[.80,-1.47],
+  [.774,-1.32],[.756,-.69],[.753,0],[.765,.84],[.79,1.34],
+  [.85,1.47],[.92,1.54],[.91,1.64],[0,1.65]
+],M.beam);
+for (let i=0;i<14;i++) {
+  const a=i*TAU/14;
+  const stave=group(house,[.76*cos(a),0,.76*sin(a)],PI/2-a);
+  box(stave,[0,1.091,.016],.311,1.409,.067,.047,M.wood[(i+3)%5]);
+  box(stave,[0,2.782,.016],.311,1.549,.067,.047,M.wood[i%5]);
+}
+[.415,1.764,2.005,3.595].forEach(y=>ring(house,[0,y,0],.817,.031,M.darkWood));
+
+// Back staves leave the front and the drum side open.
+for (const a of [3.50,3.76,4.02,4.28,4.55,4.83,5.11]) {
+  const p=group(house,[1.69*cos(a),0,1.69*sin(a)],PI/2-a);
+  box(p,[0,1.106,0],.403,1.48,.118,.066,pick(M.wood));
+  box(p,[0,2.773,0],.403,1.62,.118,.066,pick(M.wood));
+  for(const y of [.48,1.62,2.087,3.46]) nail(p,0,y,.064,[0,0,1],.018);
+}
+for (const a of [.03,2.97,4.52,5.34]) {
+  const p=group(house,[1.68*cos(a),0,1.68*sin(a)],PI/2-a);
+  box(p,[0,2.018,0],.186,3.35,.20,.054,M.beam);
+  box(p,[0,.464,0],.258,.168,.27,.05,M.darkWood);
+  box(p,[0,1.938,0],.244,.166,.25,.046,M.lightWood);
+}
+
+disk(house,[0,3.728,0],2.22,.265,M.beam);
+disk(house,[0,3.884,0],2.285,.145,M.cut);
+ring(house,[0,3.919,0],2.246,.030,M.lightWood);
+ring(house,[0,3.663,0],2.191,.026,M.darkWood);
+for (let i=0;i<18;i++) {
+  const a=TAU*i/18;
+  sector(house,.59,2.235,a,a+TAU/18,3.966,.046,M.wood[(i+1)%5]);
+  nail(house,2.061*cos(a+.17),3.998,2.061*sin(a+.17),[0,1,0],.029);
+}
+disk(house,[0,4.015,0],.917,.108,M.darkWood);
+disk(house,[0,4.093,0],.775,.088,M.cut);
+lathe(house,[0,4.117,0],[
+  [.30,-.069],[.533,-.069],[.561,-.037],[.556,.025],[.53,.071],
+  [.415,.083],[.354,.067],[.322,.027],[.308,-.05],[.30,-.069]
+],M.brass);
+disk(house,[0,4.117,0],.314,.029,M.darkWood);
+ring(house,[0,4.16,0],.411,.017,M.lightWood);
+for (let i=0;i<6;i++) {
+  const a=i*TAU/6;
+  nail(house,.66*cos(a),4.143,.66*sin(a),[0,1,0],.033);
+}
+
+// Curved guard rail with a gap at the stair landing.
+function polar(r,y,a) { return [r*cos(a),y,r*sin(a)]; }
+function arcRail(r,y,a,b,m,t=.031) {
+  return tube(house,Array.from({length:7},(_,i)=>polar(r,y,a+(b-a)*i/6)),t,m,30,8);
+}
+for (const [a,b,n] of [[.15,1.03,4],[1.13,2.03,5],[3.14,3.46,2]]) {
+  // The front rail is deliberately low so the upper work surface stays legible.
+  arcRail(1.893,upper+.353,a,b,M.lightWood,.044);
+  for (let i=0;i<n;i++) {
+    const q=a+(b-a)*i/Math.max(1,n-1);
+    disk(house,polar(1.888,upper+.168,q),.033,.365,M.beam,16);
+    ell(house,polar(1.893,upper+.36,q),.046,.039,.046,M.lightWood);
+  }
+}
+
+const stairs=group(house,[-1.60,0,1.51],-.14);
+for (let i=0;i<9;i++) {
+  const y=.09+i*.201,z=-.239*i;
+  box(stairs,[0,y-.016,z],.68,.158,.285,.052,pick(M.wood));
+  for(const x of [-.246,.245]) nail(stairs,x,y+.066,z);
+}
+for (const x of [-.242,.23]) {
+  beam(stairs,[x,-.019,.125],[x,1.722,-2.105],.101,.136,M.beam);
+}
+box(stairs,[0,upper-.084,-2.136],.72,.142,.352,.062,M.lightWood);
+for(const i of [0,2,5,8]) {
+  const top=.09+i*.201;
+  box(stairs,[-.301,top+.259,-i*.239],.071,.46,.075,.025,M.beam);
+}
+tube(stairs,[[ -.303,.54,.041],[-.302,.948,-.491],[-.302,1.51,-1.159],
+             [-.302,2.083,-1.883],[-.302,2.284,-2.139]],.045,M.lightWood);
+box(house,[-.75,.175,2.153],.98,.32,.325,.079,M.beam);
+box(house,[-.75,.332,2.147],1.02,.092,.369,.072,M.lightWood);
+
+// A painted enamel shop plate is part of the miniature, not screen UI.
+function signTexture() {
+  return painted(256,(c,n)=>{
+    c.fillStyle='#ead9c7';
+    c.fillRect(0,0,n,n);
+    c.strokeStyle='#a88ca6';
+    c.lineWidth=5;
+    c.strokeRect(10,40,236,176);
+    c.strokeStyle='#b49cac';
+    c.lineWidth=2;
+    c.strokeRect(18,48,220,160);
+    c.save();
+    c.translate(128,106);
+    c.rotate(-.35);
+    c.strokeStyle='#87917c';
+    c.lineWidth=3;
+    c.beginPath();
+    c.moveTo(0,21);
+    c.quadraticCurveTo(-9,-3,1,-40);
+    c.stroke();
+    c.fillStyle='#9e7aa8';
+    for(let j=0;j<5;j++) {
+      c.beginPath();
+      c.ellipse(-4,-13-j*6,4.5,8,-.75,0,TAU);
+      c.ellipse(4,-17-j*6,4.5,7,.75,0,TAU);
+      c.fill();
+    }
+    c.restore();
+    c.fillStyle='#73566d';
+    c.textAlign='center';
+    c.font='bold 30px Georgia,serif';
+    c.fillText('LAVANDE',128,168);
+    c.font='13px Georgia,serif';
+    c.fillText('A T E L I E R',128,192);
+  });
+}
+const badge=group(house,[.38,3.554,2.117],-.06);
+badge.rotation.z=-.043;
+box(badge,[0,0,0],.92,.493,.08,.067,M.darkWood);
+box(badge,[0,0,.051],.85,.428,.053,.059,M.cream);
+const labelMap=signTexture();
+labelMap.offset.y=.154;
+labelMap.repeat.y=.691;
+mesh(badge,new T.PlaneGeometry(.77,.395),std(0xffffff,{map:labelMap}),[0,0,.08],false);
+for(const x of [-.32,.31]) nail(badge,x,.156,.086,[0,0,1],.017);
+for(const x of [.12,.63]) {
+  tube(house,[[x,3.807,2.077],[x-.01,3.789,2.11],[x,3.755,2.126]],.013,M.brass,10);
+}
+
+// Lavender: hand-shaped stems with staggered double bud rows.
+// Local +Z runs from tied stems toward the flower tips.
+function bunch(parent,p,scale,yaw,{dry=false,tie=M.cotton,n=7,decor=true}={}) {
+  const g=group(parent,p,yaw);
+  g.scale.setScalar(scale);
+  const palette=dry?M.dryFlower:M.flower;
+  for(let i=0;i<n;i++) {
+    const t=(i/(n-1)-.5)*2;
+    const ex=t*between(.145,.215);
+    const h=between(.052,.139)+.05*(1-Math.abs(t));
+    const len=between(.49,.66);
+    const z0=-.31+between(-.046,.045);
+    const x0=t*.056;
+    tube(g,[[x0,.023,z0],[x0*.87,.029,-.11],[ex*.57,.037,.12],
+      [ex*.83,h*.75,len*.76],[ex,h,len]],.009,M.grass[i%4],14,5);
+    const m=palette[i%palette.length];
+    for(let k=0;k<5;k++) {
+      const z=len-.135+k*.032;
+      const f=k/4, x=ex*(.85+.15*f), y=h*(.85+.15*f);
+      const r=.033*(1-.29*f);
+      bead(g,[x-r*.57,y-.005,z],[r*.72,r*.66,r*1.02],m,.18,.44);
+      bead(g,[x+r*.58,y+.008,z+.012],[r*.72,r*.68,r*.95],m,.21,-.48);
+    }
+    if(i%2===1) {
+      bead(g,[ex*.54,.043,.064],[.021,.009,.081],M.grass[i%4],-.15,t*.62,-t*.28);
+    }
+  }
+  if(decor) {
+    for(let j=0;j<3;j++) ring(g,[0,.039,-.133+j*.019],.071,.007,tie,[0,0,1]);
+  }
+  return g;
+}
+function ribbon(parent,points,width,m=M.rose,twistAmount=.8) {
+  const path=curve(points);
+  const vertices=[], uv=[], indices=[];
+  const seg=28;
+  for(let i=0;i<=seg;i++) {
+    const t=i/seg, p=path.getPointAt(t), tangent=path.getTangentAt(t);
+    const side=V(0,1,0).cross(tangent).normalize()
+      .applyAxisAngle(tangent,sin(t*PI*1.6)*twistAmount);
+    const w=width*(.87+.13*sin(PI*t));
+    for(const s of [-1,1]) {
+      const q=p.clone().addScaledVector(side,s*w/2);
+      vertices.push(q.x,q.y,q.z);
+      uv.push((s+1)/2,t);
+    }
+    const a=i*2;
+    if(i<seg) indices.push(a,a+1,a+2,a+1,a+3,a+2);
+  }
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
+  g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  return mesh(parent,g,m);
+}
+M.rose.side=T.DoubleSide;
+M.plum.side=T.DoubleSide;
+M.cotton.side=T.DoubleSide;
+
+function bow(parent,p,s,material=M.rose) {
+  const g=group(parent,p);
+  g.scale.setScalar(s);
+  ribbon(g,[[0,.004,0],[-.091,.048,-.063],[-.182,.015,-.051],
+    [-.145,-.01,.017],[-.018,0,0]],.037,material,1.14);
+  ribbon(g,[[0,0,0],[.096,.052,-.073],[.168,.002,-.031],
+    [.107,-.009,.025],[.012,0,0]],.035,material,1);
+  ribbon(g,[[0,0,0],[-.025,-.012,.055],[-.093,-.033,.113],
+    [-.115,-.035,.18]],.03,material,-.6);
+  ribbon(g,[[.014,0,.006],[.04,-.012,.045],[.051,-.031,.11],
+    [.099,-.019,.154]],.029,material,.52);
+  ell(g,[0,.009,0],.035,.024,.028,material);
+  return g;
+}
+function workBench(parent,p,w,d,h,yaw=0) {
+  const g=group(parent,p,yaw);
+  ao(g,0,.009,0,w*1.27,d*1.55,.92);
+  for(const x of [-w*.39,w*.39]) {
+    for(const z of [-d*.33,d*.33]) {
+      box(g,[x,h/2-.023,z],.105,h-.035,.109,.033,M.beam);
+    }
+    box(g,[x,.226,0],.086,.075,d*.81,.027,M.darkWood);
+  }
+  box(g,[0,h-.143,0],w*.86,.146,d*.75,.041,M.beam);
+  for(let j=0;j<4;j++) {
+    const z=(j-1.5)*d/4;
+    box(g,[0,h-.044,z],w-(j%2)*.021,.087,d/4-.009,.032,M.wood[j]);
+    for(const x of [-w*.386,w*.386]) nail(g,x,h+.005,z,[0,1,0],.017);
+  }
+  return g;
+}
+function crate(parent,p,w=.62,d=.42,h=.28,yaw=0) {
+  const g=group(parent,p,yaw);
+  ao(g,0,.008,0,w*1.28,d*1.29,.72);
+  box(g,[0,.049,0],w,.104,d,.041,M.darkWood);
+  for(const x of [-w*.46,w*.46])
+    box(g,[x,h*.52,0],.063,h,d,.024,M.beam);
+  for(const z of [-d*.45,d*.45]) {
+    for(const y of [h*.32,h*.77])
+      box(g,[0,y,z],w,.092,.059,.027,pick(M.wood));
+    for(const x of [-w*.35,w*.35]) {
+      box(g,[x,h*.54,z*1.06],.07,h*.96,.052,.024,M.lightWood);
+      nail(g,x,h*.76,z+Math.sign(z)*.052,[0,0,Math.sign(z)],.016);
+    }
+  }
+  return g;
+}
+function pot(parent,p,s,m) {
+  const g=group(parent,p);
+  g.scale.setScalar(s);
+  lathe(g,[0,.126,0],[
+    [0,-.127],[.117,-.127],[.132,-.114],[.146,-.071],[.164,.035],
+    [.174,.074],[.182,.089],[.181,.117],[.168,.129],[.145,.127],
+    [.141,.101],[.142,.075],[.133,.011],[.107,-.082],[0,-.085]
+  ],m,38);
+  disk(g,[0,.207,0],.142,.028,M.darkWood,32);
+  return g;
+}
+
+const lowerBench=workBench(house,[.22,lowDeck-.008,1.30],1.18,.51,.52,-.11);
+bunch(lowerBench,[-.29,.518,.02],.62,1.51);
+bunch(lowerBench,[.16,.525,-.053],.55,-1.59);
+const lowerCrate=crate(house,[-1.05,lowDeck-.01,.92],.61,.48,.28,.13);
+bunch(lowerCrate,[.02,.12,-.035],.59,.25,{dry:true,n:6});
+const basket=pot(house,[1.31,lowDeck-.014,.67],1.06,M.greenPot);
+for(let i=0;i<3;i++) {
+  const g=bunch(basket,[(i-1)*.058,.353,0],.49,i*1.1,{n:5,decor:false});
+  g.rotation.x=-1.22+i*.12;
+}
+const upperBench=workBench(house,[.53,upper-.008,.987],1.04,.52,.53,-.14);
+bunch(upperBench,[-.24,.534,-.007],.56,1.44);
+bunch(upperBench,[.09,.538,.056],.51,1.68,{dry:true});
+const sewingSpool=disk(upperBench,[.387,.591,.01],.083,.127,M.cotton,28);
+sewingSpool.rotation.z=.105;
+disk(upperBench,[.387,.659,.017],.096,.037,M.lightWood,28);
+disk(upperBench,[.38,.543,.007],.096,.037,M.lightWood,28);
+const basketUp=crate(house,[-1.01,upper-.009,.391],.51,.376,.247,-.15);
+bunch(basketUp,[0,.13,0],.56,-.97,{dry:true,n:6});
+const jar=lathe(house,[.85,upper+.171,-.505],[
+  [0,-.17],[.111,-.17],[.139,-.154],[.15,-.117],[.154,.025],
+  [.145,.065],[.11,.1],[.095,.121],[.096,.165],[.084,.169],
+  [.074,.153],[.075,.108],[.101,.062],[.126,.028],
+  [.128,-.095],[.11,-.137],[0,-.139]
+],glass,44);
+disk(house,[.85,upper+.35,-.505],.086,.045,M.paperDark,32);
+
+// Drying bar inside the upper storey.
+beam(house,[-1.22,3.23,-.69],[.47,3.23,-1.13],.073,.071,M.beam);
+for(let i=0;i<3;i++) {
+  const x=-1.05+i*.37, z=-.757-i*.083;
+  tube(house,[[x,3.244,z],[x+.02,3.202,z-.024],[x+.014,3.148,z],
+    [x+.018,3.107,z]],.009,M.cotton,11);
+  const g=bunch(house,[x+.018,3.017,z],.55,i*.2,{dry:true,n:6});
+  g.rotation.x=1.49+i*.045;
+  g.rotation.z=(i-1)*.12;
+}
+
+// LOW SHED — front stays open and the roof slopes down toward the back.
+const shed=group(world,[3.29,GROUND-.009,.63],-.035);
+ao(shed,0,.014,.057,3.99,3.45,.92);
+slab(shed,[0,.087,0],3.15,2.32,.177,.20,M.beam);
+for(let i=0;i<10;i++) {
+  box(shed,[(i-4.5)*.304,.177,0],.288,.094,2.229,.054,M.wood[(i+2)%5]);
+}
+box(shed,[0,.141,1.187],3.001,.151,.255,.069,M.lightWood);
+for(const x of [-1.443,1.443]) {
+  for(const z of [-.953,.908]) {
+    const top=z>0?2.10:1.65;
+    box(shed,[x,(top+.21)/2,z],.181,top-.2,.172,.054,M.beam);
+    box(shed,[x,.267,z],.235,.132,.227,.044,M.darkWood);
+  }
+}
+for(let i=0;i<10;i++) {
+  const x=(i-4.5)*.28;
+  const o=box(shed,[x,.91,-1.003],.264,1.404,.112,.036,M.wood[(i+1)%5]);
+  o.rotation.z=between(-.015,.015);
+}
+for(const y of [.469,1.43]) box(shed,[0,y,-.936],2.817,.112,.068,.029,M.beam);
+for(let i=0;i<4;i++) {
+  box(shed,[1.432,.394+i*.212,-.35],.098,.196,1.215,.043,M.wood[i]);
+}
+beam(shed,[-1.381,1.56,.893],[-.99,2.06,.893],.101,.115,M.darkWood);
+beam(shed,[1.387,1.58,.903],[1.01,2.06,.903],.101,.115,M.darkWood);
+
+const canopy=group(shed,[0,1.885,-.015]);
+canopy.rotation.x=-.224;
+box(canopy,[0,-.018,0],3.48,.155,2.57,.082,M.beam);
+for(let i=0;i<12;i++) {
+  const x=(i-5.5)*.285;
+  for(let j=0;j<3;j++) {
+    const z=(j-1)*.838+between(-.021,.019);
+    const tile=box(canopy,[x,.103+j*.013,z],.303,.120,.929,.053,M.roof[(i+j*2)%5]);
+    tile.rotation.y=between(-.017,.017);
+    tile.rotation.z=between(-.019,.019);
+  }
+}
+box(canopy,[0,.009,1.319],3.577,.187,.132,.052,M.lightWood);
+box(canopy,[0,.01,-1.317],3.558,.156,.115,.044,M.beam);
+for(const x of [-1.752,1.751]) {
+  box(canopy,[x,.018,0],.134,.177,2.61,.053,M.beam);
+}
+for(const x of [-1.52,-.77,0,.77,1.52])
+  nail(canopy,x,.01,1.391,[0,0,1],.026);
+const shelf=group(shed,[0,.226,0]);
+box(shelf,[0,.842,-.797],2.57,.101,.465,.053,M.lightWood);
+for(const x of [-.89,.82]) {
+  beam(shelf,[x,.51,-.954],[x,.81,-.605],.102,.092,M.beam);
+}
+const stockA=crate(shelf,[-.78,.883,-.793],.64,.383,.229,.013);
+const stockB=crate(shelf,[.40,.883,-.799],.64,.389,.226,-.048);
+for(let i=0;i<3;i++) {
+  bunch(stockA,[-.174+i*.144,.146+i*.043,.015],.54,.25-i*.23,{dry:true,n:6});
+  bunch(stockB,[-.158+i*.137,.164+i*.037,-.016],.53,.36-i*.17,{dry:true,n:6});
+}
+const spare=crate(shelf,[-1.047,-.005,-.121],.56,.58,.279,-.17);
+bunch(spare,[-.09,.193,.026],.68,.29,{dry:true});
+bunch(spare,[.112,.217,-.045],.58,-.39,{dry:true,n:6});
+
+// Packaging table and the final bundle.
+const table=workBench(world,[2.905,.312,1.476],1.57,.781,.583,-.08);
+const tableTop=.583;
+const wrapper=box(table,[.289,tableTop+.014,.118],.681,.035,.479,.051,M.paper);
+wrapper.rotation.y=-.13;
+const parcel=bunch(table,[.298,tableTop+.046,.08],.83,-1.49,
+  {dry:true,n:9,tie:M.cotton});
+const knot=bow(parcel,[.005,.115,-.128],.96);
+box(table,[-.517,tableTop+.028,-.115],.229,.061,.291,.047,M.paperDark).rotation.y=.11;
+box(table,[-.491,tableTop+.066,-.112],.193,.026,.258,.036,M.paper).rotation.y=-.08;
+const stamp=group(table,[-.49,tableTop+.102,.128],.19);
+box(stamp,[0,0,0],.164,.055,.132,.034,M.darkWood);
+lathe(stamp,[0,.068,0],[[0,-.066],[.045,-.066],[.058,-.032],
+  [.057,.029],[.044,.056],[0,.067]],M.plum,24);
+const bobbin=group(table,[-.608,tableTop+.083,-.257],-.12);
+disk(bobbin,[0,0,0],.079,.132,M.cotton,28);
+disk(bobbin,[0,.076,0],.096,.032,M.lightWood,28);
+disk(bobbin,[0,-.069,0],.096,.031,M.beam,28);
+ring(bobbin,[0,.093,0],.029,.011,M.darkWood);
+
+const scraps=group(world,[3.68,.112,2.404],.18);
+ribbon(scraps,[
+  [-.41,.014,.061],[-.285,.019,.014],[-.117,.023,.037],
+  [.04,.023,.111],[.164,.049,.057],[.107,.085,-.048],
+  [.003,.031,-.089],[.117,.015,-.173],[.266,.015,-.185]
+],.068,M.rose,.43);
+ribbon(scraps,[
+  [.126,.013,.335],[.248,.026,.291],[.345,.04,.171],
+  [.411,.026,.128],[.515,.021,.166]
+],.057,M.plum,.73);
+ribbon(scraps,[
+  [-.545,.013,.255],[-.596,.014,.183],[-.658,.035,.174],[-.72,.032,.204]
+],.037,M.rose,.65);
+
+// INDEPENDENT DRUM: bearing brackets are stationary; only rotor rotates.
+const D=V(-.258,1.008,-1.474);
+const drumStation=group(world,D);
+const rotor=group(drumStation);
+for(const x of [-.415,.405]) {
+  const yoke=group(drumStation,[x,0,0]);
+  box(yoke,[0,-.404,0],.151,.851,.214,.057,M.beam);
+  box(yoke,[0,-.78,0],.287,.128,.405,.069,M.darkWood);
+  box(yoke,[0,0,0],.162,.418,.417,.082,M.beam);
+  const seat=disk(yoke,[x<0?-.086:.086,0,0],.204,.079,M.brass,42);
+  seat.rotation.z=PI/2;
+  ring(yoke,[x<0?-.129:.129,0,0],.141,.021,M.darkWood,[1,0,0]);
+  for(const sy of [-1,1])
+    nail(yoke,x<0?-.136:.136,sy*.145,0,[x<0?-1:1,0,0],.025);
+}
+beam(drumStation,[-1.186,-.313,-.061],[-.45,-.316,-.061],.139,.184,M.darkWood);
+beam(drumStation,[-1.177,.262,.041],[-.451,.14,.014],.118,.144,M.beam);
+beam(drumStation,[-1.181,-.577,.02],[-.446,-.199,.018],.1,.119,M.beam);
+ao(world,D.x,.113,D.z,1.43,.92,.84);
+rod(rotor,[-.58,0,0],[.64,0,0],.071,M.brass,30);
+const barrel=disk(rotor,[0,0,0],.231,.625,M.darkWood,48);
+barrel.rotation.z=PI/2;
+for(const x of [-.316,.316]){
+  const f=disk(rotor,[x,0,0],.347,.094,M.cut,56);
+  f.rotation.z=-PI/2;
+  ring(rotor,[x+Math.sign(x)*.043,0,0],.31,.022,M.beam,[1,0,0]);
+  for(let i=0;i<6;i++) {
+    const a=i*TAU/6;
+    nail(rotor,x+Math.sign(x)*.055,.282*cos(a),.282*sin(a),[Math.sign(x),0,0],.026);
+  }
+}
+const winding=[];
+for(let i=0;i<=224;i++) {
+  const f=i/224, a=f*TAU*14;
+  const r=.251+sin(a*.24)*.004;
+  winding.push([-.277+f*.55,r*cos(a),r*sin(a)]);
+}
+tube(rotor,winding,.017,M.cotton,300,6);
+for(let j=0;j<3;j++) {
+  const x=-.17+j*.165;
+  const pts=Array.from({length:44},(_,i)=>{
+    const f=i/43,a=f*TAU*2+j*2.2;
+    return [x+(f-.5)*.161,.274*cos(a),.274*sin(a)];
+  });
+  tube(rotor,pts,.009,M.twist,68,6);
+}
+rod(rotor,[.559,0,0],[.579,.254,.008],.037,M.brass,22);
+ell(rotor,[.584,.258,.008],.044,.045,.046,M.brass);
+rod(rotor,[.571,.258,.008],[.757,.258,.008],.029,M.brass,18);
+const handle=disk(rotor,[.705,.258,.008],.048,.156,M.darkWood,28);
+handle.rotation.z=PI/2;
+ell(rotor,[.786,.258,.008],.033,.05,.05,M.lightWood);
+
+// REAR GUIDE: real visible holes, fixed to an independent timber stand.
+const guide=group(world,[.067,.101,-2.761],-.032);
+for(const x of [-.445,.446]) {
+  ao(guide,x,.012,0,.55,.508,.82);
+  box(guide,[x,.083,0],.364,.178,.397,.059,M.darkWood);
+  box(guide,[x,.741,0],.147,1.42,.151,.049,M.beam);
+}
+box(guide,[0,1.361,0],1.206,.144,.159,.055,M.lightWood);
+beam(guide,[-.438,.185,-.003],[.424,1.131,-.003],.076,.085,M.beam);
+for(const x of [-.445,.446]) nail(guide,x,1.361,.091,[0,0,1],.026);
+rod(guide,[-.18,1.41,0],[-.18,1.502,0],.024,M.brass,16);
+ring(guide,[-.18,1.559,0],.064,.022,M.brass,[.30,0,.95]);
+rod(guide,[.256,1.407,0],[.256,1.461,0],.022,M.brass,16);
+ring(guide,[.256,1.516,0],.052,.019,M.brass,[0,0,1]);
+
+const post=group(world,[2.422,.102,-1.653],-.07);
+ao(post,0,.01,0,.51,.5,.78);
+box(post,[0,.066,0],.326,.161,.332,.056,M.darkWood);
+box(post,[0,.652,0],.133,1.263,.131,.045,M.beam);
+box(post,[0,1.283,0],.179,.093,.177,.038,M.lightWood);
+ring(post,[0,1.158,.094],.071,.021,M.brass,[.94,0,.35]);
+const fairlead=group(shed,[-1.547,.226,1.113]);
+box(fairlead,[0,.541,-.009],.117,1.071,.125,.042,M.beam);
+ring(fairlead,[0,.728,.118],.058,.019,M.brass,[.93,0,.37]);
+ring(fairlead,[.097,.657,.074],.044,.016,M.brass,[0,0,1]);
+
+world.updateMatrixWorld(true);
+const wp=(o,a)=>o.localToWorld(P(a).clone());
+const A=wp(guide,[-.18,1.559,0]);
+const B=wp(guide,[.256,1.516,0]);
+const C=wp(post,[0,1.158,.094]);
+const E=wp(fairlead,[0,.728,.118]);
+const F=wp(fairlead,[.097,.657,.074]);
+const finish=wp(parcel,[.01,.112,-.14]);
+
+// The feed stays outside the shed until it clears the front post.
+// Individual spans can sag without twisting their fixed guides.
+const cottonSpans=[
+  [V(-.193,1.267,-1.539),V(-.267,1.261,-1.677),
+    V(-.292,1.374,-2.24),V(A.x-.022,A.y-.042,A.z+.115),A],
+  [A,V(A.x+.075,A.y-.012,A.z-.057),
+    V(B.x-.081,B.y-.025,B.z-.053),B],
+  [B,V(.626,1.418,-2.651),V(1.264,1.271,-2.274),
+    V(2.248,1.238,-1.785),C],
+  [C,V(2.176,1.194,-1.34),V(1.655,1.089,-.527),
+    V(1.499,1.014,.684),E],
+  [E,V(E.x+.047,E.y-.021,E.z+.04),F],
+  [F,V(2.01,.889,1.808),V(2.641,.906,1.899),
+    V(finish.x-.151,finish.y+.031,finish.z+.076),finish]
+];
+for(const p of cottonSpans) tube(world,p,.015,M.cotton,30);
+const strand=curve(cottonSpans[2]);
+const fiberMark=mesh(world,new T.CapsuleGeometry(.012,.044,3,7),M.twist,[0,0,0],false);
+
+// Loose cotton also visible on the supply side of the drum.
+const supply=group(world,[-.658,.272,-2.284],.12);
+disk(supply,[0,-.065,0],.191,.068,M.beam,38);
+disk(supply,[0,.03,0],.142,.171,M.cotton,38);
+disk(supply,[0,.134,0],.186,.057,M.lightWood,38);
+ring(supply,[0,.165,0],.056,.015,M.darkWood);
+tube(world,[[-.534,.315,-2.306],[-.431,.128,-2.176],[-.605,.124,-2.033],
+  [-.866,.139,-2.124],[-.914,.107,-2.294],[-.713,.119,-2.395],
+  [-.451,.226,-2.155],[-.491,.603,-1.854],[-.466,.839,-1.665]],.015,M.cotton,56);
+
+// CHARACTERS
+function glint(parent,x,y,z,r=.012) {
+  ell(parent,[x,y,z],r,r,r,M.cream,false);
+}
+function pupil(parent,p,a,b,c) {
+  const eye=ell(parent,p,a,b,c,M.ink);
+  glint(parent,p[0]-.007,p[1]+.013,p[2]+c*.89,.009);
+  return eye;
+}
+function arm(parent,r,m){
+  const o=ell(parent,[0,0,0],r,.15,r,m);
+  return {o,r};
+}
+function poseArm(a,shoulder,hand) {
+  const s=P(shoulder), h=P(hand);
+  const delta=h.clone().sub(s);
+  a.o.position.copy(s).lerp(h,.5);
+  a.o.quaternion.setFromUnitVectors(Y,delta.clone().normalize());
+  a.o.scale.set(a.r,delta.length()/2+a.r*.36,a.r*.92);
+}
+function whisker(parent,side,y,z) {
+  tube(parent,[[side*.119,y,z],[side*.168,y+.013,z-.009],
+    [side*.204,y+.018,z-.032]],.0065,M.tailDark,12,5);
+}
+
+// The squirrel's torso faces the shaft. Its turning paw follows the handle.
+const sq=group(world,[.762,.105,-1.441],-1.39);
+ao(sq,0,.008,0,.9,.82,.85);
+const tailPivot=group(sq,[0,.303,-.235]);
+const tailLumps=[
+  [[.046,.107,-.103],[.182,.193,.164],-.32,M.tailDark],
+  [[.053,.268,-.223],[.247,.265,.193],-.40,M.squirrel],
+  [[.057,.535,-.251],[.268,.305,.192],.23,M.squirrelLight],
+  [[.015,.727,-.186],[.224,.226,.149],.52,M.squirrel],
+  [[-.04,.838,-.132],[.142,.134,.118],.62,M.tailDark]
+];
+for(const [p,s,a,m] of tailLumps) ell(tailPivot,p,...s,m).rotation.x=a;
+tube(tailPivot,[[.198,.216,-.256],[.24,.408,-.325],[.21,.622,-.279],
+  [.127,.772,-.205],[.029,.887,-.125]],.014,M.squirrelLight,29);
+const sqBody=group(sq,[0,.075,0]);
+ell(sqBody,[0,.286,0],.244,.308,.206,M.squirrel);
+ell(sqBody,[0,.317,.129],.158,.227,.108,M.cream);
+for(const x of [-.126,.122]) {
+  ell(sq,[x,.074,.086],.102,.067,.15,M.squirrelLight);
+  for(let j=0;j<2;j++)
+    ell(sq,[x-.022+j*.047,.064,.203],.014,.016,.019,M.tailDark);
+}
+const sqHead=group(sq,[0,.658,.039],.09);
+ell(sqHead,[0,0,0],.242,.207,.215,M.squirrelLight);
+ell(sqHead,[0,-.079,.111],.19,.107,.136,M.cream);
+for(const s of [-1,1]) {
+  const ear=group(sqHead,[s*.155,.159,-.042]);
+  ear.rotation.z=-s*.32;
+  ell(ear,[0,.076,0],.071,.135,.053,M.squirrel);
+  ell(ear,[0,.083,.034],.038,.084,.022,M.blush);
+  ell(ear,[s*.011,.18,-.008],.027,.039,.026,M.tailDark);
+  pupil(sqHead,[s*.134,.031,.166],.039,.055,.023);
+  ell(sqHead,[s*.168,-.061,.165],.045,.024,.016,M.blush,false);
+  whisker(sqHead,s,-.093,.214);
+}
+ell(sqHead,[0,-.065,.249],.041,.03,.029,M.ink);
+tube(sqHead,[[-.034,-.112,.225],[0,-.121,.231],[.036,-.106,.226]],.006,M.tailDark,14);
+const turnArm=arm(sq,.063,M.squirrel);
+const idleArm=arm(sq,.062,M.squirrel);
+const turnPaw=ell(sq,[0,0,0],.068,.059,.056,M.squirrelLight);
+const idlePaw=ell(sq,[-.143,.322,.172],.067,.059,.057,M.squirrelLight);
+poseArm(idleArm,[-.191,.449,.051],idlePaw.position);
+
+// Hedgehog faces across the table; the head extends beyond the quill mantle.
+const hed=group(world,[3.919,.1,1.682],-1.50);
+ao(hed,0,.011,0,1.10,.971,.86);
+const hb=group(hed,[0,.078,0]);
+ell(hb,[0,.355,-.055],.351,.365,.306,M.quill[0]);
+ell(hb,[0,.277,.133],.295,.277,.25,M.hedgehog);
+ell(hb,[0,.275,.239],.208,.221,.144,M.cream);
+const hedHead=group(hb,[0,.404,.178],.024);
+ell(hedHead,[0,0,.032],.266,.214,.22,M.hedgehog);
+ell(hedHead,[0,-.036,.162],.18,.125,.142,M.cream);
+ell(hedHead,[0,-.026,.286],.043,.033,.039,M.ink);
+glint(hedHead,-.016,-.015,.318,.01);
+for(const s of [-1,1]) {
+  ell(hedHead,[s*.227,.112,.023],.061,.075,.044,M.hedgehog);
+  ell(hedHead,[s*.239,.111,.053],.031,.044,.02,M.blush);
+  pupil(hedHead,[s*.149,.024,.189],.03,.041,.019);
+  ell(hedHead,[s*.186,-.063,.173],.047,.024,.015,M.blush,false);
+  ell(hed,[s*.161,.07,.125],.092,.072,.133,M.hedgehog).rotation.y=s*.23;
+}
+tube(hedHead,[[-.036,-.079,.263],[-.012,-.088,.278],[.017,-.081,.283],
+  [.036,-.069,.266]],.007,M.tailDark,16);
+
+// Rounded individually tilted quills; batched under their animated parent.
+const quillBins=new Map();
+for(let j=0;j<7;j++) {
+  const a=.16+j*.215, n=7+j*2;
+  for(let i=0;i<n;i++) {
+    const b=(i+(j%2)*.5)*TAU/n;
+    const x=sin(a)*cos(b), y=cos(a), z=sin(a)*sin(b);
+    if(z>.47 && y<.61) continue;
+    const color=M.quill[(i*3+j)%4];
+    if(!quillBins.has(color)) quillBins.set(color,[]);
+    const nrm=V(x,y,z-.15).normalize();
+    const p=V(x*.329,.33+y*.328,-.072+z*.27);
+    const m=new T.Matrix4().compose(p,
+      new T.Quaternion().setFromUnitVectors(Y,nrm),
+      V(between(.054,.077),between(.098,.131),between(.053,.071)));
+    quillBins.get(color).push(m);
+  }
+}
+for(const [m,items] of quillBins) {
+  const im=new T.InstancedMesh(smallSphere,m,items.length);
+  items.forEach((a,i)=>im.setMatrixAt(i,a));
+  im.instanceMatrix.needsUpdate=true;
+  im.castShadow=im.receiveShadow=true;
+  im.computeBoundingSphere();
+  hb.add(im);
+}
+const leftArm=arm(hed,.075,M.hedgehog);
+const rightArm=arm(hed,.074,M.hedgehog);
+const leftPaw=ell(hed,[0,0,0],.071,.062,.068,M.hedgehog);
+const rightPaw=ell(hed,[0,0,0],.072,.061,.067,M.hedgehog);
+
+// Irregular border planting. Keep the machinery, treads and ribbon clear.
+const sways=[];
+function wildTuft(x,z,s,flowering) {
+  const g=group(world,[x,.099,z],between(-PI,PI));
+  g.scale.setScalar(s);
+  const green=pick(M.grass);
+  ao(world,x,.107,z,.45*s,.38*s,.46);
+  for(let j=0;j<4;j++) {
+    const a=j*2.39+between(-.22,.22);
+    const h=between(.16,.31);
+    const dx=cos(a)*between(.10,.18), dz=sin(a)*between(.10,.18);
+    tube(g,[[0,-.011,0],[dx*.16,h*.31,dz*.16],
+      [dx*.49,h*.76,dz*.49],[dx,h,dz]],.011,green,13,5);
+    const leaf=ell(g,[dx*.65,h*.60,dz*.65],.079,.022,.033,green);
+    leaf.rotation.set(.16,-a,.43);
+    if(flowering && j%2===0) {
+      const col=M.flower[Math.floor(rand()*M.flower.length)];
+      for(let i=0;i<3;i++)
+        ell(g,[dx+(i-1)*.023,h+.017+i*.023,dz],.031-i*.003,.031,.027,col);
+    }
+  }
+  g.rotation.z=between(-.11,.11);
+  sways.push({g,z:g.rotation.z,phase:x*.9+z*.64});
+}
+[
+  [-4.97,1.61,.96,1],[-4.51,2.19,.76,0],[-3.97,2.81,.77,1],
+  [-2.61,2.94,.93,1],[-2.21,2.78,.76,0],[-.86,2.86,.81,1],
+  [-.43,2.919,.7,0],[.64,2.64,.68,1],[1.23,2.95,.83,1],
+  [2.65,2.957,.69,0],[4.84,2.51,.89,1],[4.98,2.14,.69,0],
+  [5.05,-.52,.82,1],[4.66,-1.58,.71,0],[4.13,-2.68,.94,1],
+  [3.66,-2.86,.79,0],[1.18,-2.84,.61,1],[-1.43,-2.99,.8,0],
+  [-3.11,-2.83,.86,1],[-4.68,-1.86,.76,1]
+].forEach(a=>wildTuft(...a));
+
+const scatter=[
+  [-4.78,2.37,5],[-4.95,-.91,4],[-3.91,2.96,4],[-1.77,2.81,5],
+  [.278,2.38,5],[.91,2.81,3],[1.52,-.193,4],[4.93,1.36,4],
+  [4.541,-2.32,4],[-1.74,-2.79,4],[2.81,-2.49,4]
+];
+for(const [x,z,n] of scatter) {
+  for(let i=0;i<n;i++) {
+    bead(world,[x+between(-.24,.24),.129+between(-.016,.023),z+between(-.189,.189)],
+      [between(.036,.103),between(.023,.061),between(.045,.095)],
+      pick(M.stone),between(-.19,.21),between(-PI,PI));
+  }
+}
+
+const plantPot=pot(world,[4.72,.091,.026],1.31,M.plum);
+for(let i=0;i<5;i++) {
+  const a=i*2.4;
+  const dx=.14*cos(a), dz=.14*sin(a);
+  const h=between(.295,.524);
+  tube(plantPot,[[0,.198,0],[dx*.29,.321,dz*.3],[dx*.7,h-.04,dz*.7],[dx,h,dz]],
+    .012,pick(M.grass),16);
+  for(let j=0;j<4;j++)
+    bead(plantPot,[dx+sin(j)*.018,h+j*.028,dz+cos(j)*.018],
+      [.032,.036,.028],M.flower[(i+j)%5],.3,a);
+}
+
+// A small bundle ready for carrying, with a faintly skewed paper tag.
+const outbox=crate(world,[1.21,.094,2.172],.608,.454,.207,.19);
+bunch(outbox,[.039,.152,.002],.59,.53,{dry:true,n:6});
+const tag=box(outbox,[-.235,.229,.152],.135,.024,.104,.027,M.paper);
+tag.rotation.set(.25,-.37,-.24);
+tube(outbox,[[-.217,.21,.144],[-.195,.254,.13],[-.159,.249,.112],
+  [-.139,.19,.125]],.007,M.cotton,12);
+
+// Sparse, low-contrast pollen near the plants.
+const pollenGeo=new T.BufferGeometry();
+const pollen=new Float32Array(27*3);
+const pollenSeed=Array.from({length:27},(_,i)=>{
+  const c=pick([[-3.88,2.23],[-1.86,2.6],[4.62,2.36],[-.05,-1.84],[3.83,-1.91]]);
+  return [c[0]+between(-.43,.43),between(.25,1.32),c[1]+between(-.36,.36),i*.71];
+});
+pollenGeo.setAttribute('position',new T.BufferAttribute(pollen,3).setUsage(T.DynamicDrawUsage));
+const glow=painted(64,(c,n)=>{
+  const g=c.createRadialGradient(n/2,n/2,0,n/2,n/2,n/2);
+  g.addColorStop(0,'rgba(255,240,208,1)');
+  g.addColorStop(.28,'rgba(255,232,199,.75)');
+  g.addColorStop(1,'rgba(255,218,173,0)');
+  c.fillStyle=g;
+  c.fillRect(0,0,n,n);
+});
+const pollenCloud=new T.Points(pollenGeo,new T.PointsMaterial({
+  color:0xffe4c9,map:glow,size:.059,transparent:true,opacity:.62,
+  depthWrite:false,sizeAttenuation:true
+}));
+pollenCloud.frustumCulled=false;
+scene.add(pollenCloud);
+bakeBeads();
+
+// CAMERA: narrow 33° perspective, no plugins. Fit from projected corners,
+// including on portrait screens, rather than changing to a wide-angle lens.
+const camera=new T.PerspectiveCamera(33,1,.12,110);
+const target=V(0,1.59,.04);
+const orbit={a:.43,e:.425,r:18,da:.43,de:.425,dr:18};
+const home={a:.43,e:.425};
+const aimDir=()=>V(sin(orbit.a)*cos(orbit.e),sin(orbit.e),cos(orbit.a)*cos(orbit.e));
+const corners=[];
+for(const x of [-5.84,5.84])
+  for(const y of [-.58,4.28])
+    for(const z of [-3.73,3.73]) corners.push(V(x,y,z));
+function fitDistance(a,e) {
+  const back=V(sin(a)*cos(e),sin(e),cos(a)*cos(e));
+  const right=Y.clone().cross(back).normalize();
+  const up=back.clone().cross(right);
+  const tan=Math.tan(T.MathUtils.degToRad(camera.fov*.5));
+  let need=0;
+  for(const p of corners){
+    // Only the house reaches roof height; do not fit an imaginary tall box.
+    const q=p.clone();
+    if(q.y>4 && q.x>0) q.y=2.85;
+    if(q.y>4 && q.z>0) q.z=1.9;
+    q.sub(target);
+    need=Math.max(need,q.dot(back)+Math.abs(q.dot(right))/(tan*camera.aspect*.921),
+      q.dot(back)+Math.abs(q.dot(up))/(tan*.883));
+  }
+  return need;
+}
+let homeR=18;
+function resize() {
+  const oldHome=homeR;
+  const ratio=orbit.dr/oldHome;
+  renderer.setSize(innerWidth,innerHeight,false);
+  camera.aspect=innerWidth/Math.max(1,innerHeight);
+  camera.updateProjectionMatrix();
+  homeR=fitDistance(home.a,home.e);
+  orbit.dr=clamp(ratio,.61,1.92)*homeR;
+  orbit.r=orbit.dr;
+}
+function reset(){
+  orbit.da=home.a; orbit.de=home.e; orbit.dr=homeR;
+}
+resize();
+window.addEventListener('resize',resize);
+
+const fingers=new Map();
+let traveled=0, pressedAt=0, lastTap=0;
+function points(){return [...fingers.values()];}
+const spread=p=>Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y);
+function zoom(f){
+  orbit.dr=clamp(orbit.dr*f,Math.max(7.1,homeR*.61),homeR*1.92);
+}
+canvas.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='mouse' && e.button!==0) return;
+  canvas.setPointerCapture(e.pointerId);
+  if(!fingers.size) { traveled=0; pressedAt=performance.now(); }
+  else traveled=999;
+  fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+});
+canvas.addEventListener('pointermove',e=>{
+  if(!fingers.has(e.pointerId)) return;
+  const before=points();
+  const old=fingers.get(e.pointerId);
+  const dx=e.clientX-old.x,dy=e.clientY-old.y;
+  traveled+=Math.abs(dx)+Math.abs(dy);
+  fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  const after=points();
+  if(after.length===1){
+    orbit.da-=dx*.0064;
+    orbit.de=clamp(orbit.de+dy*.0052,.14,1.12);
+  } else if(after.length===2) {
+    zoom(Math.max(14,spread(before))/Math.max(14,spread(after)));
+    const mid=p=>(p[0].x+p[1].x)/2;
+    orbit.da-=(mid(after)-mid(before))*.004;
+  }
+});
+canvas.addEventListener('pointerup',e=>{
+  fingers.delete(e.pointerId);
+  if(e.pointerType==='touch' && !fingers.size && traveled<13 &&
+     performance.now()-pressedAt<290) {
+    const now=performance.now();
+    if(lastTap && now-lastTap<340) { reset(); lastTap=0; } else lastTap=now;
+  }
+});
+canvas.addEventListener('pointercancel',e=>fingers.delete(e.pointerId));
+canvas.addEventListener('lostpointercapture',e=>fingers.delete(e.pointerId));
+canvas.addEventListener('dblclick',reset);
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  const normal=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?innerHeight:1);
+  zoom(Math.exp(clamp(normal,-135,135)*.00145));
+},{passive:false});
+canvas.addEventListener('keydown',e=>{
+  const actions={
+    ArrowLeft:()=>orbit.da+=.15, ArrowRight:()=>orbit.da-=.15,
+    ArrowUp:()=>orbit.de=clamp(orbit.de+.09,.14,1.12),
+    ArrowDown:()=>orbit.de=clamp(orbit.de-.09,.14,1.12),
+    '+':()=>zoom(.89),'=':()=>zoom(.89),'-':()=>zoom(1.12),Home:reset
+  };
+  if(actions[e.key]) {e.preventDefault();actions[e.key]();}
+});
+
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+function breathe(g,t,speed,amp,phase=0) {
+  const y=1+sin(t*speed+phase)*amp;
+  const xz=1/sqrt(y);
+  g.scale.set(xz,y,xz);
+}
+const p1=V(0,0,0),p2=V(0,0,0);
+let last=0, t=0;
+function frame(ms) {
+  const dt=last?Math.min(.048,(ms-last)*.001):1/60;
+  last=ms;
+  if(!reduced.matches) t+=dt;
+  const k=reduced.matches?1:1-pow(1-.075,dt*60);
+  orbit.a+=(orbit.da-orbit.a)*k;
+  orbit.e+=(orbit.de-orbit.e)*k;
+  orbit.r+=(orbit.dr-orbit.r)*k;
+  camera.position.copy(target).addScaledVector(aimDir(),orbit.r);
+  camera.lookAt(target);
+
+  // Continuous but gently uneven hand rotation. The axle and guide do not move.
+  rotor.rotation.x=-(t*1.66+.29*sin(t*1.66));
+  breathe(sqBody,t,2.65,.026,.4);
+  breathe(hb,t,2.24,.036,1.7);
+  tailPivot.rotation.z=.065*sin(t*1.88+.37);
+  tailPivot.rotation.x=.047*sin(t*1.34);
+  sqHead.rotation.z=.052*sin(t*1.66+.73);
+  sqHead.rotation.x=.037*sin(t*1.9);
+  rotor.updateWorldMatrix(true,false);
+  sq.updateWorldMatrix(true,false);
+  p1.set(.724,.258,.008);
+  rotor.localToWorld(p1);
+  sq.worldToLocal(p1);
+  turnPaw.position.copy(p1);
+  poseArm(turnArm,[.16,.523,.041],p1);
+
+  // Alternate paw tension on the two tails of the already formed bow.
+  const squeeze=.5+.5*sin(t*2.2+.3);
+  const pull=squeeze*squeeze;
+  knot.rotation.z=.081*sin(t*2.2);
+  knot.scale.set(.96+.071*pull,.96-.03*pull,.96);
+  hedHead.rotation.x=.042+.087*pull;
+  parcel.updateWorldMatrix(true,false);
+  hed.updateWorldMatrix(true,false);
+  p1.set(-.11-.021*pull,.089+.025*pull,.05);
+  p2.set(.082+.034*pull,.094+.023*pull,-.017);
+  parcel.localToWorld(p1);
+  parcel.localToWorld(p2);
+  hed.worldToLocal(p1);
+  hed.worldToLocal(p2);
+  leftPaw.position.copy(p1);
+  rightPaw.position.copy(p2);
+  poseArm(leftArm,[-.19,.481,.171],p1);
+  poseArm(rightArm,[.19,.493,.169],p2);
+
+  const f=(t*.19+.31)%1;
+  strand.getPointAt(f,fiberMark.position);
+  fiberMark.quaternion.setFromUnitVectors(Y,strand.getTangentAt(f));
+  fiberMark.scale.setScalar(.55+.45*sin(PI*f));
+  for(const {g,z,phase} of sways) {
+    g.rotation.z=z+sin(t*1.48+phase)*.052;
+    g.rotation.x=cos(t*1.07+phase)*.046;
+  }
+  for(let i=0;i<pollenSeed.length;i++){
+    const [x,y,z,ph]=pollenSeed[i];
+    pollen[i*3]=x+sin(t*.62+ph)*.25;
+    pollen[i*3+1]=y+sin(t*.39+ph*2.1)*.22;
+    pollen[i*3+2]=z+cos(t*.49+ph)*.19;
+  }
+  pollenGeo.attributes.position.needsUpdate=true;
+  renderer.render(scene,camera);
+}
+renderer.setAnimationLoop(frame);
+</script>
+</body>
+</html>

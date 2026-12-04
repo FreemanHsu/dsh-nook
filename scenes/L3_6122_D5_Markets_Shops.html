@@ -1,0 +1,1084 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#20383d">
+<title>夜花唱片行 · Nocturne Florist</title>
+<style>
+  :root {
+    color-scheme: dark;
+    background: #20383d;
+  }
+  * { box-sizing: border-box }
+  html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+  }
+  body {
+    font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif;
+    background: #20383d;
+  }
+  #stage {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+    outline: none;
+  }
+  #stage:active { cursor: grabbing }
+  .caption {
+    position: absolute;
+    left: max(5vw, env(safe-area-inset-left));
+    bottom: max(4.6vh, env(safe-area-inset-bottom));
+    pointer-events: none;
+    color: #f5e4bd;
+    text-shadow: 0 2px 14px #152827;
+  }
+  .caption small {
+    display: block;
+    font: 10px/1.6 Georgia, serif;
+    letter-spacing: .24em;
+    color: #dbbd8c;
+  }
+  .caption h1 {
+    font-weight: 400;
+    font-size: clamp(18px, 2vw, 29px);
+    letter-spacing: .16em;
+    margin: 5px 0 0;
+  }
+  @media (max-height: 440px) {
+    .caption { bottom: 3vh }
+    .caption h1 { font-size: 15px }
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" tabindex="0"
+  aria-label="夜花唱片行三维微缩沙盘。拖动微调视角，滚轮或双指缩放，双击复位。"></canvas>
+<div class="caption">
+  <small>NOCTURNE &nbsp; / &nbsp; FLORIST</small>
+  <h1>夜花唱片行</h1>
+</div>
+
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+import * as T from
+  './three.module.min.js';
+
+// ── 微型摄影棚 ───────────────────────────────────────
+const canvas = document.querySelector('#stage');
+const renderer = new T.WebGLRenderer({
+  canvas,
+  antialias: true,
+  alpha: false,
+  powerPreference: 'high-performance'
+});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.65));
+renderer.outputColorSpace = T.SRGBColorSpace;
+renderer.toneMapping = T.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+
+const scene = new T.Scene();
+scene.background = new T.Color('#20383d');
+scene.fog = new T.FogExp2('#20383d', .016);
+const camera = new T.PerspectiveCamera(29, 1, .1, 150);
+const world = new T.Group();
+scene.add(world);
+
+const PI = Math.PI;
+const TAU = 2 * PI;
+const sin = Math.sin;
+const cos = Math.cos;
+const clamp = T.MathUtils.clamp;
+const v3 = (x, y, z) => new T.Vector3(x, y, z);
+let seed = 73129;
+function rand() {
+  seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
+const range = (a, b) => a + (b - a) * rand();
+const choose = arr => arr[Math.floor(rand() * arr.length)];
+
+const studio = new T.Scene();
+studio.background = new T.Color('#9aafb0');
+function softbox(x, y, z, w, h, tint, power) {
+  const panel = new T.Mesh(
+    new T.PlaneGeometry(w, h),
+    new T.MeshBasicMaterial({
+      color: new T.Color(tint).multiplyScalar(power),
+      side: T.DoubleSide
+    })
+  );
+  panel.position.set(x, y, z);
+  panel.lookAt(0, 0, 0);
+  studio.add(panel);
+}
+softbox(-5, 7, 5, 5, 9, '#fff2d5', 3.2);
+softbox(6, 3, -4, 2.8, 8, '#c5ecff', 2.7);
+softbox(1, 8, -6, 7, 3, '#ffd5af', 2.1);
+const baker = new T.PMREMGenerator(renderer);
+const baked = baker.fromScene(studio, .035);
+scene.environment = baked.texture;
+baker.dispose();
+studio.children.forEach(p => {
+  p.geometry.dispose();
+  p.material.dispose();
+});
+
+scene.add(new T.HemisphereLight('#f7e9d7', '#a6bcc4', 1.02));
+const key = new T.DirectionalLight('#ffe1ad', 2.65);
+key.position.set(-5.5, 10, 7);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, {
+  left: -7, right: 7, top: 7, bottom: -7, near: .5, far: 28
+});
+key.shadow.camera.updateProjectionMatrix();
+key.shadow.normalBias = .018;
+key.shadow.bias = -.00022;
+scene.add(key);
+const rim = new T.DirectionalLight('#b3e5ef', 1.8);
+rim.position.set(4, 6, -7);
+scene.add(rim);
+const bounce = new T.DirectionalLight('#f9be91', .43);
+bounce.position.set(-2, -3, 5);
+scene.add(bounce);
+
+// ── 全部印刷、漆纹和阴影均在本地绘制 ─────────────────
+function texture(w, h, paint) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  paint(c.getContext('2d'), w, h);
+  const t = new T.CanvasTexture(c);
+  t.colorSpace = T.SRGBColorSpace;
+  t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return t;
+}
+const grain = texture(512, 128, (g, w, h) => {
+  g.fillStyle = '#edc598';
+  g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 350; i++) {
+    const y = range(-3, h + 3);
+    const p = range(0, TAU);
+    g.strokeStyle = i % 5
+      ? `rgba(88,50,36,${range(.03,.13)})`
+      : 'rgba(255,244,200,.4)';
+    g.lineWidth = range(.4, 1.5);
+    g.beginPath();
+    for (let x = 0; x <= w; x += 4) {
+      const yy = y + sin(x / w * TAU + p) * 2
+        + sin(x / w * TAU * 2 + p) * .6;
+      x ? g.lineTo(x, yy) : g.moveTo(x, yy);
+    }
+    g.stroke();
+  }
+});
+grain.wrapS = grain.wrapT = T.RepeatWrapping;
+grain.repeat.set(1.2, 1.4);
+
+const lacquer = texture(1024, 1024, (g, w) => {
+  const r = w / 2;
+  const bg = g.createRadialGradient(r, r, 30, r, r, r);
+  bg.addColorStop(0, '#f1c27d');
+  bg.addColorStop(.65, '#dca55e');
+  bg.addColorStop(.91, '#b27b43');
+  bg.addColorStop(1, '#d29a5d');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, w, w);
+  for (let i = 4; i < r; i += 2.3) {
+    g.beginPath();
+    g.arc(r, r, i, 0, TAU);
+    g.strokeStyle = `rgba(83,43,29,${range(.1,.32)})`;
+    g.lineWidth = range(.48, 1.2);
+    g.stroke();
+  }
+  for (let i = 0; i < 17; i++) {
+    const a = range(0, TAU);
+    const width = range(.035,.15);
+    const sheen = g.createLinearGradient(
+      r, r, r + cos(a)*r, r + sin(a)*r
+    );
+    sheen.addColorStop(0, 'rgba(255,236,187,0)');
+    sheen.addColorStop(1, 'rgba(255,236,187,.10)');
+    g.beginPath();
+    g.moveTo(r,r);
+    g.arc(r,r,r,a,a+width);
+    g.closePath();
+    g.fillStyle = sheen;
+    g.fill();
+  }
+});
+
+const clothTex = texture(128, 128, (g,w,h) => {
+  g.fillStyle = '#f9f2db';
+  g.fillRect(0,0,w,h);
+  for (let i=0;i<w;i+=3) {
+    g.fillStyle = 'rgba(63,63,54,.11)';
+    g.fillRect(i,0,1,h);
+    g.fillStyle = 'rgba(97,80,60,.09)';
+    g.fillRect(0,i,w,1);
+  }
+});
+clothTex.wrapS = clothTex.wrapT = T.RepeatWrapping;
+clothTex.repeat.set(2,2);
+
+function radial(stops) {
+  return texture(128,128,(g,w) => {
+    const r=w/2;
+    const grad=g.createRadialGradient(r,r,0,r,r,r);
+    for (const [n,c] of stops) grad.addColorStop(n,c);
+    g.fillStyle=grad;
+    g.fillRect(0,0,w,w);
+  });
+}
+const shadowInk = radial([
+  [0,'rgba(39,28,32,.78)'],
+  [.46,'rgba(51,36,40,.46)'],
+  [1,'rgba(47,37,44,0)']
+]);
+const haloInk = radial([
+  [0,'rgba(255,252,208,1)'],
+  [.12,'rgba(255,241,161,.95)'],
+  [.32,'rgba(255,222,126,.33)'],
+  [1,'rgba(255,211,112,0)']
+]);
+const mistInk = radial([
+  [0,'rgba(243,225,200,.60)'],
+  [.42,'rgba(223,239,224,.29)'],
+  [1,'rgba(224,244,233,0)']
+]);
+
+function standard(color, roughness=.55, metalness=.02, extra={}) {
+  return new T.MeshStandardMaterial({
+    color, roughness, metalness, ...extra
+  });
+}
+function resin(color, extra={}) {
+  return new T.MeshPhysicalMaterial({
+    color,
+    roughness: .36,
+    metalness: .025,
+    clearcoat: .48,
+    clearcoatRoughness: .15,
+    ...extra
+  });
+}
+const m = {
+  record: resin('#f5e0b6', {map:lacquer, roughness:.31}),
+  honey: resin('#be824a'),
+  dark: standard('#593b32'),
+  wood: standard('#ba865d',.68,.045,{map:grain}),
+  paleWood: standard('#e2bc86',.63,.04,{map:grain}),
+  walnut: standard('#89604f',.68,.04,{map:grain}),
+  teal: resin('#356761'),
+  ink: standard('#254c49'),
+  sage: standard('#79a18a',.76),
+  leaf: resin('#648c62'),
+  leafDark: resin('#406e59'),
+  leafLight: resin('#9da965'),
+  ivory: resin('#fff1cf'),
+  petal: resin('#fff7e6',{roughness:.55}),
+  brass: standard('#d4a05d',.32,.8),
+  bright: standard('#eac78c',.27,.72),
+  copper: standard('#b97755',.31,.74),
+  ceramic: resin('#83aba1'),
+  terra: standard('#bf7b60',.83),
+  soil: standard('#63493b',.94),
+  apricot: resin('#eab26b'),
+  plum: resin('#b76071'),
+  coral: resin('#da7e77'),
+  pink: resin('#eeb4ad'),
+  cream: resin('#f2ce9f'),
+  owl: resin('#a77550',{roughness:.52}),
+  brow: resin('#795641'),
+  belly: resin('#edd4aa'),
+  eye: resin('#302d31',{roughness:.17}),
+  scarf: standard('#bc6654',.83,.01,{map:clothTex}),
+  apron: standard('#557d72',.87,.0,{map:clothTex,side:T.DoubleSide}),
+  linen: standard('#f3dbb6',.85,0,{map:clothTex,side:T.DoubleSide}),
+  canopy: standard('#659087',.81,0,{map:clothTex,side:T.DoubleSide}),
+  glass: new T.MeshPhysicalMaterial({
+    color:'#fff9ed',
+    transmission:.96,
+    thickness:.045,
+    ior:1.45,
+    roughness:.065,
+    metalness:0,
+    clearcoat:.3,
+    envMapIntensity:.72
+  }),
+  dew: new T.MeshPhysicalMaterial({
+    color:'#effffa',transmission:.92,roughness:.06,
+    ior:1.34,thickness:.08
+  }),
+  lamp: resin('#ffe5ae',{
+    emissive:'#ffbb64',
+    emissiveIntensity:1.3
+  })
+};
+
+// ── 几何工具：圆角挤出、曲线车削与静态实例笔触 ───────
+const sphereGeo = new T.SphereGeometry(1,24,18);
+const leafGeo = new T.SphereGeometry(1,12,9);
+const planeGeo = new T.PlaneGeometry(1,1);
+const cache = new Map();
+function cached(key, create) {
+  if (!cache.has(key)) cache.set(key,create());
+  return cache.get(key);
+}
+function group(parent,x=0,y=0,z=0) {
+  const g=new T.Group();
+  g.position.set(x,y,z);
+  parent.add(g);
+  return g;
+}
+function mesh(parent,geometry,material,x=0,y=0,z=0) {
+  const o=new T.Mesh(geometry,material);
+  o.position.set(x,y,z);
+  o.castShadow = material!==m.glass && material!==m.dew;
+  o.receiveShadow=true;
+  parent.add(o);
+  return o;
+}
+function oval(parent,x,y,z,rx,ry,rz,mat) {
+  const o=mesh(parent,sphereGeo,mat,x,y,z);
+  o.scale.set(rx,ry,rz);
+  return o;
+}
+function cylinder(parent,x,y,z,rt,rb,h,mat,n=64) {
+  const geo=cached(`c/${rt}/${rb}/${h}/${n}`,
+    ()=>new T.CylinderGeometry(rt,rb,h,n));
+  return mesh(parent,geo,mat,x,y,z);
+}
+function rounded(w,h,d,r) {
+  r=Math.min(r,w*.24,h*.24,d*.42);
+  const key=`b/${w}/${h}/${d}/${r}`;
+  return cached(key,()=>{
+    const b=r*.46;
+    const x=w/2-b,y=h/2-b;
+    const s=new T.Shape();
+    s.moveTo(-x+r,-y);
+    s.lineTo(x-r,-y);
+    s.quadraticCurveTo(x,-y,x,-y+r);
+    s.lineTo(x,y-r);
+    s.quadraticCurveTo(x,y,x-r,y);
+    s.lineTo(-x+r,y);
+    s.quadraticCurveTo(-x,y,-x,y-r);
+    s.lineTo(-x,-y+r);
+    s.quadraticCurveTo(-x,-y,-x+r,-y);
+    const geo=new T.ExtrudeGeometry(s,{
+      depth:d-2*b,bevelEnabled:true,
+      bevelSize:b,bevelThickness:b,
+      bevelSegments:3,curveSegments:5
+    });
+    geo.center();
+    return geo;
+  });
+}
+function board(parent,x,y,z,w,h,d,r,mat) {
+  return mesh(parent,rounded(w,h,d,r),mat,x,y,z);
+}
+function lathe(parent,x,y,z,points,mat,n=64) {
+  const geo=new T.LatheGeometry(points.map(([r,h])=>new T.Vector2(r,h)),n);
+  geo.center();
+  return mesh(parent,geo,mat,x,y,z);
+}
+function ring(parent,x,y,z,r,t,mat,arc=TAU,start=0) {
+  const geo=cached(`r/${r}/${t}/${arc}`,()=>
+    new T.TorusGeometry(r,t,8,Math.max(32,Math.ceil(r*40)),arc));
+  const o=mesh(parent,geo,mat,x,y,z);
+  o.rotation.order='YXZ';
+  o.rotation.x=PI/2;
+  o.rotation.y=-start;
+  return o;
+}
+function tube(parent,points,r,mat,segments=22) {
+  const path=new T.CatmullRomCurve3(points.map(p=>v3(...p)));
+  return mesh(parent,new T.TubeGeometry(path,segments,r,7,false),mat);
+}
+function ao(parent,x,y,z,w,d,opacity=.7) {
+  const o=mesh(parent,planeGeo,new T.MeshBasicMaterial({
+    map:shadowInk,transparent:true,
+    opacity,depthWrite:false,
+    polygonOffset:true,polygonOffsetFactor:-1
+  }),x,y+.007,z);
+  o.scale.set(w,d,1);
+  o.rotation.x=-PI/2;
+  o.castShadow=o.receiveShadow=false;
+  return o;
+}
+// 一簇花瓣、一圈刻度各自共享几何与 draw call。
+const strokes = new Map();
+const stamp = new T.Object3D();
+function dab(parent,mat,x,y,z,sx,sy,sz,rx=0,ry=0,rz=0,geo=leafGeo) {
+  const k=parent.uuid+mat.uuid+geo.uuid;
+  if (!strokes.has(k)) strokes.set(k,{parent,mat,geo,list:[]});
+  stamp.position.set(x,y,z);
+  stamp.rotation.set(rx,ry,rz,'YXZ');
+  stamp.scale.set(sx,sy,sz);
+  stamp.updateMatrix();
+  strokes.get(k).list.push(stamp.matrix.clone());
+}
+function bakeStrokes() {
+  for (const {parent,mat,geo,list} of strokes.values()) {
+    const o=new T.InstancedMesh(geo,mat,list.length);
+    list.forEach((matrix,i)=>o.setMatrixAt(i,matrix));
+    o.instanceMatrix.needsUpdate=true;
+    o.castShadow=o.receiveShadow=true;
+    o.computeBoundingSphere();
+    parent.add(o);
+  }
+  strokes.clear();
+}
+
+// ── 唱片剖面：暗褐封边、蜜蜡沟纹、细铜索引 ───────────
+const floor=mesh(scene,new T.PlaneGeometry(250,250),
+  standard('#375455',.95),0,-.035,0);
+floor.rotation.x=-PI/2;
+floor.castShadow=false;
+ao(world,0,-.018,.07,11.9,10.8,.88);
+
+const R=4.65;
+const low=.58, mid=1.04, high=1.52;
+function platter(r,base,top,edge,face) {
+  const h=top-base;
+  lathe(world,0,base+h/2,0,[
+    [0,0],[r-.12,0],[r-.044,.022],
+    [r,.073],[r,h-.077],[r-.027,h-.032],
+    [r-.079,h],[0,h]
+  ],edge,160);
+  cylinder(world,0,top+.003,0,r-.075,r-.075,.013,face,160);
+}
+platter(R,.02,low,m.honey,m.record);
+ring(world,0,.097,0,4.588,.034,m.dark);
+ring(world,0,.176,0,4.636,.024,m.brass);
+ring(world,0,.348,0,4.65,.013,m.dark);
+ring(world,0,.489,0,4.633,.018,m.bright);
+platter(3.27,low+.008,mid,m.walnut,m.record);
+ring(world,0,.67,0,3.265,.027,m.brass);
+ring(world,0,.935,0,3.269,.018,m.bright);
+platter(1.84,mid+.006,high,m.teal,m.paleWood);
+ring(world,0,1.134,0,1.844,.037,m.brass);
+ring(world,0,1.411,0,1.838,.025,m.bright);
+
+for (let i=0;i<120;i++) {
+  const a=i*TAU/120;
+  const major=i%5===0;
+  dab(world,major?m.bright:m.dark,
+    cos(a)*4.48,low+.015,sin(a)*4.48,
+    major?.071:.034,.008,.012,0,-a);
+}
+for (const r of [3.44,3.52,4.27,4.35]) {
+  ring(world,0,low+.018,0,r,.009,m.dark,3.94,-.27);
+}
+for (let i=0;i<22;i++) {
+  const a=.23+i*.083;
+  const r=3.89;
+  const step=board(world,cos(a)*r,low+.032,sin(a)*r,
+    .276,.047,.51,.032,i%4===0?m.paleWood:m.wood);
+  step.rotation.y=PI/2-a+range(-.018,.018);
+}
+// 入口踏阶逐级搭到中圈。
+for (let i=0;i<4;i++) {
+  const z=3.67-i*.17;
+  const top=low+.097*(i+1);
+  board(world,.6,(low+top)/2,z,.68,top-low,.25,.034,m.paleWood);
+  board(world,.6,top-.013,z+.097,.61,.024,.036,.009,m.brass);
+}
+
+// ── 发条与轮盘：外露双轮、轴心和弹簧 ──────────────────
+function cog(parent,x,y,z,r,teeth,mat) {
+  const hub=group(parent,x,y,z);
+  const s=new T.Shape();
+  for (let i=0;i<teeth;i++) {
+    for (let j=0;j<4;j++) {
+      const a=TAU*(i+[0,.19,.56,.76][j])/teeth;
+      const rr=r*(j===1||j===2?1:.84);
+      if (!i&&!j) s.moveTo(cos(a)*rr,sin(a)*rr);
+      else s.lineTo(cos(a)*rr,sin(a)*rr);
+    }
+  }
+  s.closePath();
+  const hole=new T.Path();
+  hole.absarc(0,0,r*.55,0,TAU,true);
+  s.holes.push(hole);
+  const geo=new T.ExtrudeGeometry(s,{
+    depth:.065,bevelEnabled:true,
+    bevelSize:.012,bevelThickness:.014,
+    bevelSegments:2,curveSegments:32
+  });
+  geo.center();
+  mesh(hub,geo,mat).rotation.x=-PI/2;
+  for (let i=0;i<3;i++) {
+    board(hub,0,0,0,r*1.28,.059,.065,.017,mat).rotation.y=i*PI/3;
+  }
+  cylinder(hub,0,.014,0,r*.17,r*.2,.125,m.copper,28);
+  oval(hub,0,.092,0,.056,.033,.056,m.bright);
+  return hub;
+}
+const bigGear=cog(world,-3.72,low+.139,1.53,.61,20,m.brass);
+const smallGear=cog(world,-3.03,low+.139,2.125,.385,12,m.copper);
+const springPoints=[];
+for (let i=0;i<=96;i++) {
+  const u=i/96;
+  const a=u*TAU*2.7;
+  const r=.07+.375*u;
+  springPoints.push([r*cos(a),.125,r*sin(a)]);
+}
+tube(bigGear,springPoints,.019,m.bright,100);
+for (const g of [bigGear,smallGear]) {
+  cylinder(world,g.position.x,low+.052,g.position.z,.25,.31,.09,m.ink);
+}
+tube(world,[
+  [-3.12,.68,2.10],[-2.84,.74,1.86],
+  [-2.56,.77,1.51],[-2.29,.78,1.18]
+],.057,m.dark);
+
+// ── 玫瑰保存盘与三件不同轮廓的罩杯 ──────────────────
+const rotor=group(world,0,high+.014,0);
+cylinder(rotor,0,.082,0,1.79,1.77,.164,m.brass,128);
+cylinder(rotor,0,.17,0,1.744,1.755,.08,m.ink,128);
+ring(rotor,0,.218,0,1.625,.014,m.bright);
+for (let i=0;i<72;i++) {
+  const a=i*TAU/72;
+  dab(rotor,m.bright,cos(a)*1.776,.082,sin(a)*1.776,
+    .029,.048,.015,0,-a);
+}
+const displayTop=.21;
+function rose(parent,x,y,z,size,colors) {
+  const head=group(parent,x,y,z);
+  head.rotation.z=-.14;
+  head.rotation.x=.16;
+  head.scale.setScalar(size);
+  for (let layer=0;layer<4;layer++) {
+    const count=[8,7,5,3][layer];
+    const radius=[.205,.152,.097,.044][layer];
+    for (let i=0;i<count;i++) {
+      const a=TAU*i/count+layer*.65;
+      dab(head,colors[layer],cos(a)*radius,.025+layer*.049,sin(a)*radius,
+        .135-layer*.017,.124-layer*.01,.057,
+        -.45+layer*.08,PI/2-a,.12*sin(a));
+    }
+  }
+  oval(head,.012,.196,.003,.046,.06,.038,colors[3]);
+  for (let i=0;i<5;i++) {
+    const a=i*TAU/5;
+    dab(head,m.leafDark,cos(a)*.102,-.078,sin(a)*.102,
+      .13,.038,.044,0,-a);
+  }
+}
+function bell(parent,x,z,r,h,style,colors) {
+  const g=group(parent,x,displayTop,z);
+  ao(parent,x,displayTop+.001,z,r*2.4,r*2.4,.85);
+  cylinder(g,0,.059,0,r*1.09,r*1.02,.116,m.walnut);
+  ring(g,0,.114,0,r*1.025,.031,m.bright);
+  cylinder(g,0,.123,0,r*.99,r,.029,m.lamp);
+  cylinder(g,0,.148,0,r*.84,r*.87,.037,m.sage);
+  const y=.15;
+  const stemH=h*.61;
+  tube(g,[
+    [0,y,0],[-.035,y+stemH*.29,.014],
+    [.046,y+stemH*.65,-.026],[.008,y+stemH,0]
+  ],r*.034,m.leafDark);
+  for (let k=0;k<3;k++) {
+    const s=k%2?-1:1;
+    const leaf=oval(g,s*r*.19,y+stemH*(.3+k*.14),.018,
+      r*.25,r*.091,r*.102,k===1?m.leafLight:m.leaf);
+    leaf.rotation.z=s*.47;
+  }
+  rose(g,.008,y+stemH,0,r*1.85,colors);
+  const profile=[];
+  const shoulder=[.53,.48,.62][style];
+  profile.push([r*.94,0],[r,.028],[r*1.012,.062]);
+  for (let i=0;i<=10;i++) {
+    const u=i/10;
+    profile.push([r*(1-.042*u+.026*sin(u*PI)),h*shoulder*u+.065]);
+  }
+  const neckY=h*shoulder+.065;
+  for (let i=1;i<=24;i++) {
+    const a=i/24*PI/2;
+    profile.push([Math.max(.006,r*.958*cos(a)),neckY+(h-neckY)*sin(a)]);
+  }
+  const shell=lathe(g,0,y+h/2,0,profile,m.glass,72);
+  shell.receiveShadow=shell.castShadow=false;
+  ring(g,0,y+.037,0,r*1.009,.015,m.bright);
+  cylinder(g,0,y+h+.013,0,.062,.085,.044,m.brass,32);
+  oval(g,0,y+h+.081,0,.078,.087,.078,m.bright);
+  // 每一罩底部嵌有黄铜四瓣花钉。
+  for (let j=0;j<4;j++) {
+    const a=TAU*j/4+PI/4;
+    oval(g,r*cos(a),.105,r*sin(a),.031,.025,.031,m.bright);
+  }
+}
+bell(rotor,-.12,-.58,.63,1.94,0,[m.plum,m.coral,m.pink,m.cream]);
+bell(rotor,-.85,.49,.51,1.22,1,[m.coral,m.pink,m.pink,m.ivory]);
+bell(rotor,.79,.38,.52,1.46,2,[m.apricot,m.cream,m.cream,m.ivory]);
+
+const warm=new T.PointLight('#ffb457',6.2,5,2);
+warm.position.set(-.2,2.56,.53);
+world.add(warm);
+
+// ── 夜茉莉：釉盆、椭圆披针叶、五瓣白花和露珠 ─────────
+const sprigs=[];
+function pot(parent,x,y,z,r,body) {
+  const h=r*1.32;
+  const g=group(parent,x,y,z);
+  ao(parent,x,y+.001,z,r*2.4,r*2.4,.62);
+  lathe(g,0,h/2,0,[
+    [0,0],[r*.64,0],[r*.74,.05*h],[r*.96,.78*h],
+    [r*1.04,.84*h],[r*1.04,h],[r*.92,h],[r*.88,.84*h],[0,.84*h]
+  ],body,36);
+  cylinder(g,0,h*.85,0,r*.86,r*.84,.04,m.soil,24);
+  return {g,top:h*.88};
+}
+function jasmine(parent,x,y,z,scale=1,body=m.ceramic) {
+  const {g,top}=pot(parent,x,y,z,.22*scale,body);
+  const bush=group(g,0,top,0);
+  sprigs.push({g:bush,phase:rand()*TAU,amp:.038+rand()*.022});
+  for (let i=0;i<5;i++) {
+    const a=i*TAU/5+range(-.25,.25);
+    const len=(.34+rand()*.16)*scale;
+    const tx=cos(a)*len*.58, tz=sin(a)*len*.58;
+    tube(bush,[[0,-.02,0],[tx*.5,len*.52,tz*.5],[tx,len,tz]],.012*scale,m.leafDark,10);
+    // 椭圆披针叶
+    for (let k=0;k<2;k++) {
+      const la=a+(k?1.05:-1.05);
+      const u=.42+k*.24;
+      dab(bush,k?m.leaf:m.leafLight,
+        tx*u+cos(la)*.06*scale,len*u,tz*u+sin(la)*.06*scale,
+        .088*scale,.024*scale,.036*scale,.25,-la,.35*(k?1:-1));
+    }
+    // 五瓣白花
+    for (let p=0;p<5;p++) {
+      const pa=p*TAU/5+a;
+      dab(bush,m.petal,
+        tx+cos(pa)*.048*scale,len+.012*scale,tz+sin(pa)*.048*scale,
+        .054*scale,.016*scale,.028*scale,.18,-pa,0);
+    }
+    oval(bush,tx,len+.018*scale,tz,.022*scale,.018*scale,.022*scale,m.ivory);
+    if (i%2===0) {
+      oval(bush,tx+cos(a)*.04*scale,len+.024*scale,tz+sin(a)*.04*scale,
+        .018*scale,.021*scale,.018*scale,m.dew);
+    }
+  }
+  return g;
+}
+
+// 价签贴图与手写花牌
+const tagTex=texture(128,96,(g,w,h)=>{
+  g.fillStyle='#f8ecd0';
+  g.fillRect(0,0,w,h);
+  g.strokeStyle='#b48653';
+  g.lineWidth=4;
+  g.strokeRect(6,6,w-12,h-12);
+  g.fillStyle='#4a362c';
+  g.fillRect(20,26,64,6);
+  g.fillRect(20,42,46,5);
+  g.fillStyle='#bc6654';
+  g.fillRect(20,60,36,7);
+});
+const tagMat=standard('#ffffff',.82,0,{map:tagTex});
+function priceTag(parent,x,y,z,rotY=0) {
+  const g=group(parent,x,y,z);
+  g.rotation.y=rotY;
+  cylinder(g,0,.14,0,.008,.009,.28,m.copper,10);
+  const card=board(g,0,.27,.01,.24,.17,.016,.012,tagMat);
+  card.rotation.x=-.22;
+}
+
+// 第一圈陈列夜开茉莉与价签（避开弧形步道、入口踏阶与发条齿轮）
+const jasmineSpots=[
+  [-.14,3.82,1.02,m.ceramic,true],
+  [-.52,3.96,.92,m.terra,false],
+  [-.92,3.78,1.08,m.teal,true],
+  [-1.34,4.02,.88,m.ceramic,false],
+  [-1.76,3.86,1.04,m.terra,true],
+  [-2.18,3.94,.94,m.ceramic,false],
+  [-2.58,3.76,1.00,m.teal,true],
+  [2.24,3.88,.96,m.terra,true],
+  [-.32,3.54,.78,m.ceramic,false],
+  [-1.56,3.55,.82,m.teal,false]
+];
+for (const [a,rad,sc,mat,hasTag] of jasmineSpots) {
+  const x=cos(a)*rad, z=sin(a)*rad;
+  jasmine(world,x,low+.01,z,sc,mat);
+  if (hasTag) {
+    priceTag(world,cos(a+.06)*(rad+.24),low+.01,sin(a+.06)*(rad+.24),PI/2-a);
+  }
+}
+// 台沿零星夜露
+for (let i=0;i<14;i++) {
+  const a=range(0,TAU), rad=range(3.35,4.35);
+  if (a>.2&&a<2.1) continue;
+  oval(world,cos(a)*rad,low+.024,sin(a)*rad,.032,.024,.032,m.dew);
+}
+
+// ── 中圈右前侧：倒角木制插花亭与收摊未收的围裙 ─────────
+const kiosk=group(world,1.88,mid+.008,1.66);
+kiosk.rotation.y=.72;
+ao(kiosk,0,.002,0,1.68,1.18,.78);
+// 倒角木柜台与铜饰条
+board(kiosk,0,.28,0,1.22,.54,.52,.048,m.wood);
+board(kiosk,0,.565,0,1.32,.075,.60,.032,m.paleWood);
+board(kiosk,0,.05,0,1.26,.09,.56,.03,m.walnut);
+board(kiosk,0,.30,.262,1.08,.035,.024,.008,m.brass);
+board(kiosk,0,.16,.262,1.08,.025,.02,.008,m.walnut);
+// 四根轻盈倒角木立柱（保留开阔视野）
+for (const sx of [-.55,.55]) {
+  for (const sz of [-.22,.22]) {
+    board(kiosk,sx,.92,sz,.068,.76,.068,.022,m.walnut);
+  }
+}
+// 檐梁与条纹帆布斜顶棚
+board(kiosk,0,1.28,-.22,1.26,.065,.075,.02,m.walnut);
+board(kiosk,0,1.24,.22,1.26,.065,.075,.02,m.walnut);
+const roof=group(kiosk,0,1.34,0);
+roof.rotation.x=.16;
+for (let i=0;i<7;i++) {
+  const rx=-.60+i*.20;
+  const mat=i%2?m.linen:m.canopy;
+  board(roof,rx,0,0,.198,.048,.76,.016,mat);
+  oval(roof,rx,-.028,.37,.098,.048,.026,mat);
+}
+// 檐下暖色小提灯
+const lantern=group(kiosk,.42,1.13,.24);
+cylinder(lantern,0,.09,0,.008,.008,.12,m.brass,10);
+cylinder(lantern,0,.02,0,.068,.052,.03,m.copper,18);
+oval(lantern,0,-.045,0,.062,.078,.062,m.lamp);
+cylinder(lantern,0,-.11,0,.048,.062,.025,m.copper,18);
+// 柜台面花艺道具：玻璃瓶花束、牛皮纸卷、小铜剪
+cylinder(kiosk,.34,.70,-.04,.065,.085,.22,m.glass,24);
+cylinder(kiosk,.34,.66,-.04,.055,.07,.12,m.dew,18);
+rose(kiosk,.34,.85,-.04,.46,[m.coral,m.pink,m.cream,m.ivory]);
+const roll=cylinder(kiosk,-.28,.645,-.08,.046,.046,.34,m.linen,18);
+roll.rotation.z=PI/2; roll.rotation.y=.22;
+// 交叉小铜花剪
+for (const s of [-1,1]) {
+  const blade=board(kiosk,.06,.615,.12,.16,.012,.022,.004,m.bright);
+  blade.rotation.y=s*.28;
+  ring(kiosk,.14,.615,.12+s*.032,.022,.006,m.copper);
+}
+// 收摊未收的围裙（自然搭在柜台左端并垂落）
+const apron=group(kiosk,-.62,.58,.08);
+apron.rotation.z=.09;
+board(apron,.06,.02,0,.18,.028,.30,.012,m.apron);
+const drape=board(apron,-.04,-.22,.01,.026,.46,.32,.012,m.apron);
+drape.rotation.z=-.08;
+// 围裙前兜与自然垂落的系带
+board(apron,-.065,-.28,.01,.018,.15,.19,.008,m.teal);
+tube(apron,[[.03,.02,.14],[-.06,-.09,.19],[-.11,-.28,.16]],.01,m.linen,12);
+tube(apron,[[.03,.02,-.14],[-.05,-.11,-.18],[-.09,-.31,-.15]],.01,m.linen,12);
+
+// ── 中圈左前侧：戴围巾的猫头鹰、斜放干花样本、铜针与订单 ──
+const owlSpot=group(world,-1.68,mid+.008,1.72);
+owlSpot.rotation.y=.48;
+ao(owlSpot,0,.002,0,.92,.78,.72);
+const owl=group(owlSpot,-.12,0,0);
+// 爪子、圆润身躯与肚皮
+for (const sx of [-.10,.10]) {
+  oval(owl,sx,.035,.06,.052,.032,.085,m.copper);
+}
+oval(owl,0,.30,0,.25,.29,.22,m.owl);
+oval(owl,0,.26,.11,.175,.21,.13,m.belly);
+for (let i=-1;i<=1;i++) {
+  oval(owl,i*.065,.23+Math.abs(i)*.02,.22,.026,.014,.012,m.brow);
+}
+// 头部组（可轻微歪头端详）
+const owlHead=group(owl,0,.58,0);
+oval(owlHead,0,.05,0,.225,.20,.205,m.owl);
+for (const s of [-1,1]) {
+  // 眉羽簇与耳羽
+  const brow=oval(owlHead,s*.09,.14,.15,.085,.034,.045,m.brow);
+  brow.rotation.z=-s*.26;
+  const tuft=oval(owlHead,s*.16,.21,-.02,.048,.092,.042,m.brow);
+  tuft.rotation.z=-s*.36;
+  // 圆亮眼睛与高光
+  oval(owlHead,s*.085,.065,.175,.068,.068,.032,m.belly);
+  oval(owlHead,s*.085,.065,.198,.044,.044,.026,m.eye);
+  oval(owlHead,s*.085-.014,.082,.218,.013,.013,.008,m.ivory);
+}
+const beak=oval(owlHead,0,.01,.215,.034,.048,.046,m.bright);
+beak.rotation.x=.35;
+// 酒红织纹围巾与飘尾
+ring(owl,0,.49,.01,.195,.052,m.scarf);
+const owlScarfTail=group(owl,-.14,.46,.14);
+const tailMesh=board(owlScarfTail,-.03,-.14,.02,.095,.26,.032,.014,m.scarf);
+tailMesh.rotation.z=.26;
+tailMesh.rotation.x=-.14;
+// 左侧翅膀自然贴身，右侧翅膀抬起扶住干花样本
+const leftWing=oval(owl,-.23,.31,-.01,.075,.19,.13,m.brow);
+leftWing.rotation.z=.18;
+const owlWing=group(owl,.20,.38,.04);
+const rightWing=oval(owlWing,.11,-.04,.06,.16,.082,.11,m.brow);
+rightWing.rotation.z=-.38;
+
+// 斜放的干花样本板与压花
+const boardSpot=group(owlSpot,.38,0,-.04);
+boardSpot.rotation.y=-.34;
+ao(boardSpot,0,.002,0,.64,.48,.62);
+// 木支座
+board(boardSpot,0,.03,.05,.46,.05,.18,.018,m.walnut);
+board(boardSpot,0,.18,-.14,.06,.34,.05,.014,m.walnut).rotation.x=.42;
+// 倾斜样本画板
+const sample=group(boardSpot,0,.31,-.02);
+sample.rotation.x=-.36;
+board(sample,0,0,0,.48,.62,.028,.018,m.walnut);
+board(sample,0,0,.014,.41,.54,.014,.01,m.linen);
+board(sample,0,.29,.024,.12,.048,.03,.01,m.brass);
+// 板上压平的干花样本
+tube(sample,[[-.04,-.20,.024],[.01,-.04,.025],[.06,.12,.025]],.011,m.walnut,10);
+tube(sample,[[-.03,-.14,.024],[-.10,.02,.025],[-.07,.16,.025]],.009,m.walnut,10);
+rose(sample,.06,.14,.032,.34,[m.plum,m.coral,m.apricot,m.cream]);
+oval(sample,-.07,.16,.028,.042,.068,.016,m.apricot);
+oval(sample,-.11,.02,.026,.056,.022,.012,m.sage).rotation.z=.5;
+oval(sample,.08,-.03,.026,.056,.022,.012,m.sage).rotation.z=-.5;
+
+// 落下的铜针与订单
+const orderTex=texture(128,160,(g,w,h)=>{
+  g.fillStyle='#f7ead1';
+  g.fillRect(0,0,w,h);
+  g.fillStyle='#785a46';
+  for (let i=0;i<6;i++) {
+    g.fillRect(18,24+i*18,i%2?84:62,4);
+  }
+  g.fillStyle='#bc6654';
+  g.beginPath();
+  g.arc(94,132,12,0,TAU);
+  g.fill();
+});
+const orderMat=standard('#ffffff',.88,0,{map:orderTex});
+const slip1=board(owlSpot,.12,.014,.42,.28,.012,.34,.005,orderMat);
+slip1.rotation.y=.24;
+const slip2=board(owlSpot,.22,.022,.46,.26,.012,.32,.005,orderMat);
+slip2.rotation.y=-.16;
+for (const [px,pz,ang] of [[-.14,.44,.42],[.02,.52,-.68],[.39,.34,1.12]]) {
+  const pin=group(owlSpot,px,.018,pz);
+  pin.rotation.y=ang;
+  const shaft=cylinder(pin,0,0,0,.006,.004,.22,m.copper,8);
+  shaft.rotation.z=PI/2;
+  oval(pin,.115,0,0,.022,.022,.022,m.bright);
+}
+
+// 合批所有静态花瓣、叶片与刻度笔触
+bakeStrokes();
+
+// ── 花香烟雾与点点流萤 ───────────────────────────────
+const mistList=[];
+for (let i=0;i<14;i++) {
+  const sp=new T.Sprite(new T.SpriteMaterial({
+    map:mistInk,transparent:true,opacity:.22,
+    depthWrite:false
+  }));
+  const a=i*TAU/14+range(-.2,.2), rad=range(1.1,3.9), baseY=range(1.0,2.7);
+  sp.position.set(cos(a)*rad,baseY,sin(a)*rad);
+  const sz=range(1.1,2.2);
+  sp.scale.set(sz,sz*.72,1);
+  world.add(sp);
+  mistList.push({sp,a,rad,baseY,sz,spd:range(.06,.14),phase:range(0,TAU)});
+}
+
+const fireflies=[];
+for (let i=0;i<32;i++) {
+  const sp=new T.Sprite(new T.SpriteMaterial({
+    map:haloInk,transparent:true,opacity:.9,
+    depthWrite:false,blending:T.AdditiveBlending
+  }));
+  const a=range(0,TAU), rad=range(1.4,5.4), baseY=range(.65,3.8);
+  sp.position.set(cos(a)*rad,baseY,sin(a)*rad);
+  const sz=range(.16,.34);
+  sp.scale.set(sz,sz,1);
+  world.add(sp);
+  fireflies.push({
+    sp,a,rad,baseY,sz,
+    orbit:range(.07,.21)*(i%2?1:-1),
+    bob:range(.18,.45),
+    phase:range(0,TAU),
+    blink:range(1.4,3.2)
+  });
+}
+
+// ── 手写阻尼轨道视角控制器（29° 移轴微缩长焦） ───────
+const initCam={theta:.32,phi:1.12,radius:15.8,target:v3(0,1.35,.15)};
+const camState={
+  theta:initCam.theta,phi:initCam.phi,radius:initCam.radius,
+  goalTheta:initCam.theta,goalPhi:initCam.phi,goalRadius:initCam.radius,
+  target:initCam.target.clone()
+};
+function resize() {
+  const w=innerWidth, h=innerHeight;
+  camera.aspect=w/Math.max(1,h);
+  camera.updateProjectionMatrix();
+  renderer.setSize(w,h,false);
+}
+addEventListener('resize',resize);
+resize();
+
+const pointers=new Map();
+let pinchDist=0;
+canvas.addEventListener('pointerdown',e=>{
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if (pointers.size===2) {
+    const [a,b]=[...pointers.values()];
+    pinchDist=Math.hypot(a.x-b.x,a.y-b.y);
+  }
+});
+canvas.addEventListener('pointermove',e=>{
+  if (!pointers.has(e.pointerId)) return;
+  const prev=pointers.get(e.pointerId);
+  const dx=e.clientX-prev.x, dy=e.clientY-prev.y;
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if (pointers.size===1) {
+    camState.goalTheta-=dx*.006;
+    camState.goalPhi=clamp(camState.goalPhi-dy*.005,.32,1.42);
+  } else if (pointers.size===2) {
+    const [a,b]=[...pointers.values()];
+    const d=Math.hypot(a.x-b.x,a.y-b.y);
+    if (pinchDist>0) {
+      camState.goalRadius=clamp(camState.goalRadius*(pinchDist/Math.max(1,d)),9.2,25);
+    }
+    pinchDist=d;
+  }
+});
+function releasePointer(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size<2) pinchDist=0;
+}
+canvas.addEventListener('pointerup',releasePointer);
+canvas.addEventListener('pointercancel',releasePointer);
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  camState.goalRadius=clamp(camState.goalRadius*Math.exp(e.deltaY*.0011),9.2,25);
+},{passive:false});
+canvas.addEventListener('dblclick',()=>{
+  camState.goalTheta=initCam.theta;
+  camState.goalPhi=initCam.phi;
+  camState.goalRadius=initCam.radius;
+});
+canvas.addEventListener('keydown',e=>{
+  if (e.key==='ArrowLeft') camState.goalTheta-=.14;
+  else if (e.key==='ArrowRight') camState.goalTheta+=.14;
+  else if (e.key==='ArrowUp') camState.goalPhi=clamp(camState.goalPhi-.08,.32,1.42);
+  else if (e.key==='ArrowDown') camState.goalPhi=clamp(camState.goalPhi+.08,.32,1.42);
+});
+
+// ── 动画循环：发条齿轮联动花盘、猫头鹰呼吸、夜茉莉摇曳、雾与流萤 ──
+const clock=new T.Clock();
+let elapsed=0;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt=Math.min(clock.getDelta(),.05);
+  elapsed+=dt;
+
+  // 阻尼相机平滑插值
+  const damp=1-Math.exp(-dt*7.2);
+  camState.theta+=(camState.goalTheta-camState.theta)*damp;
+  camState.phi+=(camState.goalPhi-camState.phi)*damp;
+  camState.radius+=(camState.goalRadius-camState.radius)*damp;
+  const sp=sin(camState.phi);
+  camera.position.set(
+    camState.target.x+camState.radius*sp*sin(camState.theta),
+    camState.target.y+camState.radius*cos(camState.phi),
+    camState.target.z+camState.radius*sp*cos(camState.theta)
+  );
+  camera.lookAt(camState.target);
+
+  // 发条双齿轮按齿数比啮合转动，带动中央玫瑰花盘徐徐旋转
+  bigGear.rotation.y+=dt*.24;
+  smallGear.rotation.y=-bigGear.rotation.y*(20/12);
+  rotor.rotation.y+=dt*.11;
+
+  // 暖光玻璃穹顶微幅呼吸
+  warm.intensity=6.0+sin(elapsed*1.9)*.48+sin(elapsed*4.3)*.14;
+
+  // 夜茉莉错峰轻柔摇曳
+  for (const s of sprigs) {
+    s.g.rotation.z=sin(elapsed*1.35+s.phase)*s.amp;
+    s.g.rotation.x=cos(elapsed*1.05+s.phase*1.3)*s.amp*.72;
+  }
+
+  // 戴围巾的猫头鹰：呼吸挤压拉伸、微微端详样本、围巾微摆
+  const oBreath=sin(elapsed*1.8);
+  owl.scale.set(1-.018*oBreath,1+.026*oBreath,1-.016*oBreath);
+  owlHead.rotation.z=sin(elapsed*.95)*.085;
+  owlHead.rotation.y=.12+sin(elapsed*.68)*.11;
+  owlWing.rotation.z=sin(elapsed*1.8)*.045;
+  owlScarfTail.rotation.z=sin(elapsed*1.6+.5)*.08;
+  lantern.rotation.z=sin(elapsed*1.25)*.045;
+
+  // 花香烟雾缓慢盘旋升腾
+  for (const f of mistList) {
+    const u=(elapsed*f.spd+f.phase/TAU)%1;
+    const ang=f.a+elapsed*.08;
+    const rad=f.rad+sin(elapsed*.45+f.phase)*.22;
+    f.sp.position.set(cos(ang)*rad,f.baseY+u*1.35,sin(ang)*rad);
+    f.sp.material.opacity=sin(u*PI)*.24;
+  }
+
+  // 点点流萤环绕舞台闪烁飞舞
+  for (const f of fireflies) {
+    const ang=f.a+elapsed*f.orbit;
+    const rad=f.rad+sin(elapsed*.62+f.phase)*.36;
+    const y=f.baseY+sin(elapsed*1.1+f.phase)*f.bob;
+    f.sp.position.set(cos(ang)*rad,y,sin(ang)*rad);
+    const pulse=.38+.62*(.5+.5*sin(elapsed*f.blink+f.phase));
+    f.sp.material.opacity=pulse;
+    const sc=f.sz*(.75+.45*pulse);
+    f.sp.scale.set(sc,sc,1);
+  }
+
+  renderer.render(scene,camera);
+}
+animate();
+</script>
+</body>
+</html>

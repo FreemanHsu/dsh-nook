@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <title>Miniature hillside diorama with a house and a lantern</title>
+  <circle cx="11.2" cy="9.6" r="2.1" fill="#EFD9B4"/>
+  <path d="M6.2 29.4C7.8 19.8 12.6 14.4 18 14.4s10.2 5.4 11.8 15Z" fill="#6FA893"/>
+  <path d="M3.8 30.2C6.2 23.6 10.4 20.4 14.6 20.4s8.4 3.2 10.8 9.8Z" fill="#93C1A0"/>
+  <rect x="13" y="21.6" width="5.2" height="5" rx="0.5" fill="#F6EADC"/>
+  <path d="M12.2 21.9 15.6 18.6l3.4 3.3Z" fill="#D9886A"/>
+  <rect x="14.9" y="23.2" width="1.4" height="1.4" fill="#C97F5E"/>
+  <path d="M21.8 26.4v-3.9" stroke="#94795C" stroke-width="0.9" stroke-linecap="round"/>
+  <rect x="20.85" y="21.2" width="1.9" height="2.2" rx="0.4" fill="#F5C766"/>
+</svg>

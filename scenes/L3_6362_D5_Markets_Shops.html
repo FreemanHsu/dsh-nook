@@ -1,0 +1,993 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>雨青壶 · 修伞铺</title>
+<style>
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#a7baba}
+  canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab;outline:none}
+  canvas:active{cursor:grabbing}
+  canvas:focus-visible{outline:2px solid #fff6;border-radius:6px;outline-offset:-5px}
+</style>
+</head>
+<body>
+<style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+import * as T from './three.module.min.js';
+
+const TAU = Math.PI * 2;
+const clamp = T.MathUtils.clamp;
+const mix = T.MathUtils.lerp;
+const v = (x,y,z) => new T.Vector3(x,y,z);
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+let seed = 50761;
+function rand() {
+  seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
+const range = (a,b) => mix(a,b,rand());
+const pick = a => a[Math.floor(rand()*a.length)];
+
+const renderer = new T.WebGLRenderer({antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));
+renderer.outputColorSpace = T.SRGBColorSpace;
+renderer.toneMapping = T.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+document.body.append(renderer.domElement);
+const canvas = renderer.domElement;
+canvas.tabIndex = 0;
+canvas.setAttribute('role','img');
+canvas.setAttribute('aria-label','雨青底座上的旧铁壶修伞铺。拖动或用方向键转动，滚轮缩放，双击复位。');
+
+const scene = new T.Scene();
+scene.background = new T.Color('#adbec0');
+scene.fog = new T.FogExp2('#adbec0',0.026);
+const model = new T.Group();
+scene.add(model);
+function group(parent,x=0,y=0,z=0) {
+  const g = new T.Group();
+  g.position.set(x,y,z);
+  parent.add(g);
+  return g;
+}
+function mesh(parent,geo,mat,x=0,y=0,z=0,casts=true) {
+  const m = new T.Mesh(geo,mat);
+  m.position.set(x,y,z);
+  m.castShadow = casts;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
+const pmrem = new T.PMREMGenerator(renderer);
+const studio = new T.Scene();
+studio.background = new T.Color('#94a5aa').multiplyScalar(.65);
+const panels = [];
+function softbox(x,y,z,w,h,color,gain) {
+  const m = new T.Mesh(
+    new T.PlaneGeometry(w,h),
+    new T.MeshBasicMaterial({color:new T.Color(color).multiplyScalar(gain),side:T.DoubleSide})
+  );
+  m.position.set(x,y,z);
+  m.lookAt(0,0,0);
+  studio.add(m);
+  panels.push(m);
+}
+softbox(-8,10,8,12,7,'#fff1dd',3.0);
+softbox(7,6,-8,5,10,'#b7e9ff',2.1);
+softbox(0,-7,6,10,5,'#b8d2c6',.75);
+const envTarget = pmrem.fromScene(studio,.045);
+scene.environment = envTarget.texture;
+pmrem.dispose();
+panels.forEach(m=>{m.geometry.dispose();m.material.dispose()});
+
+scene.add(new T.HemisphereLight('#edf9ff','#8d9a88',1.45));
+const key = new T.DirectionalLight('#fff2e0',2.25);
+key.position.set(-5.5,10,6.5);
+key.target.position.set(0,1,0);
+key.castShadow = true;
+key.shadow.mapSize.set(2048,2048);
+Object.assign(key.shadow.camera,{left:-7,right:7,top:6,bottom:-6,near:.5,far:26});
+key.shadow.camera.updateProjectionMatrix();
+key.shadow.normalBias = .024;
+key.shadow.bias = -.00014;
+scene.add(key,key.target);
+const rim = new T.DirectionalLight('#b9dfff',1.12);
+rim.position.set(4,5,-6);
+scene.add(rim);
+const bounce = new T.DirectionalLight('#e1b994',.30);
+bounce.position.set(1,-3,4);
+scene.add(bounce);
+
+function texture(w,h,draw) {
+  const c = document.createElement('canvas');
+  c.width=w;c.height=h;
+  draw(c.getContext('2d'),w,h);
+  const tex = new T.CanvasTexture(c);
+  tex.colorSpace = T.SRGBColorSpace;
+  tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(),8);
+  return tex;
+}
+function stipple(base,palette) {
+  return texture(256,256,(c,w,h)=>{
+    c.fillStyle=base;
+    c.fillRect(0,0,w,h);
+    for(let i=0;i<2400;i++) {
+      c.globalAlpha=range(.07,.29);
+      c.fillStyle=pick(palette);
+      c.beginPath();
+      c.ellipse(range(0,w),range(0,h),range(.5,2.6),range(.35,1.5),range(0,TAU),0,TAU);
+      c.fill();
+    }
+    c.globalAlpha=1;
+  });
+}
+const enamelTex = stipple('#dddcd0',['#52646a','#9c8f7d','#f6e9cf','#879b9d']);
+const stoneTex = stipple('#dce5db',['#71978e','#f9efe0','#527a7f']);
+const woodTex = texture(512,192,(c,w,h)=>{
+  c.fillStyle='#e5c6a7';
+  c.fillRect(0,0,w,h);
+  for(let i=0;i<105;i++) {
+    const y=range(-5,h+5), a=range(1,8), p=range(0,TAU);
+    c.strokeStyle=pick(['#6e462b','#9e704e','#fff0cf']);
+    c.globalAlpha=range(.07,.22);
+    c.lineWidth=range(.5,2.7);
+    c.beginPath();
+    for(let x=0;x<=w;x+=8) {
+      const yy=y+Math.sin(x*.022+p)*a+Math.sin(x*.061+p)*a*.22;
+      if(!x)c.moveTo(x,yy);else c.lineTo(x,yy);
+    }
+    c.stroke();
+  }
+  c.globalAlpha=1;
+});
+const clothTex = texture(128,128,(c,w,h)=>{
+  c.fillStyle='#ede2d4';
+  c.fillRect(0,0,w,h);
+  for(let i=0;i<128;i+=4) {
+    c.fillStyle=i%8?'#d1c4b7':'#faf2df';
+    c.fillRect(i,0,1,h);
+    c.globalAlpha=.55;
+    c.fillRect(0,i,w,1);
+    c.globalAlpha=1;
+  }
+});
+const aoTex = texture(128,128,(c)=>{
+  const g=c.createRadialGradient(64,64,3,64,64,63);
+  g.addColorStop(0,'rgba(40,52,53,.76)');
+  g.addColorStop(.42,'rgba(48,64,63,.38)');
+  g.addColorStop(1,'rgba(48,64,63,0)');
+  c.fillStyle=g;
+  c.fillRect(0,0,128,128);
+});
+const std = (color,opts={})=>new T.MeshStandardMaterial({color,roughness:.72,...opts});
+const gloss = (color,opts={})=>new T.MeshPhysicalMaterial({
+  color,roughness:.38,clearcoat:.48,clearcoatRoughness:.16,...opts
+});
+const M = {
+  floor:std('#a9bbbd',{roughness:1}),
+  foot:std('#516f73',{map:stoneTex}),
+  base:gloss('#719d9f',{map:stoneTex,roughness:.59,clearcoat:.27}),
+  basalt:std('#75928d',{map:stoneTex}),
+  pebble:std('#a9beb5',{map:stoneTex}),
+  chalk:std('#c7c7b4',{map:stoneTex}),
+  iron:gloss('#637c83',{map:enamelTex,metalness:.43,roughness:.44,clearcoat:.32}),
+  edge:gloss('#9aa6a1',{map:enamelTex,metalness:.58,roughness:.34}),
+  inner:std('#475a5d',{metalness:.37,map:enamelTex}),
+  seam:std('#455558',{metalness:.27}),
+  rust:std('#94705b',{map:enamelTex,roughness:.87}),
+  wood:std('#ae7c58',{map:woodTex}),
+  lightWood:std('#d6a37c',{map:woodTex}),
+  endWood:std('#83604c',{map:woodTex}),
+  brass:gloss('#ba8f5a',{metalness:.73,roughness:.33,clearcoat:.24}),
+  cotton:std('#f4d9aa',{map:clothTex,roughness:.91}),
+  mint:std('#92b6a9',{map:clothTex,roughness:.90}),
+  plum:std('#a67881',{map:clothTex,roughness:.86}),
+  coral:std('#c28771',{map:clothTex,roughness:.88}),
+  blue:std('#7999ac',{map:clothTex,roughness:.88}),
+  thread:std('#f3d9af'),
+  cat:gloss('#fff1df',{metalness:0,roughness:.49,clearcoat:.30}),
+  catShade:gloss('#e6d9c5',{clearcoat:.24}),
+  pink:gloss('#d99691',{clearcoat:.27}),
+  ink:std('#473e3b',{roughness:.6}),
+  moss:std('#819885',{map:stoneTex}),
+  darkMoss:std('#647f72',{map:stoneTex}),
+  leaf:gloss('#87a28b',{roughness:.63,clearcoat:.24}),
+  socket:std('#565f61',{metalness:.48}),
+  flame:new T.MeshStandardMaterial({
+    color:'#ffd393',emissive:'#ffae59',emissiveIntensity:1.6,roughness:.38
+  }),
+  rain:new T.MeshBasicMaterial({
+    color:'#c4e5f0',transparent:true,opacity:.58,depthWrite:false
+  }),
+  water:gloss('#ceeef5',{
+    transmission:.9,ior:1.35,thickness:.09,roughness:.08,clearcoat:.68,opacity:1
+  }),
+  puddle:gloss('#83aab2',{roughness:.19,clearcoat:.9,metalness:.16}),
+  ring:new T.MeshBasicMaterial({
+    color:'#d3eff2',transparent:true,opacity:.5,depthWrite:false,side:T.DoubleSide
+  })
+};
+
+const sphereGeo = new T.SphereGeometry(1,24,16);
+function egg(parent,mat,x,y,z,sx,sy,sz,casts=true) {
+  const m=mesh(parent,sphereGeo,mat,x,y,z,casts);
+  m.scale.set(sx,sy,sz);
+  return m;
+}
+function roundRect(w,h,r) {
+  const x=w/2,y=h/2,s=new T.Shape();
+  s.moveTo(-x+r,-y);
+  s.lineTo(x-r,-y);
+  s.quadraticCurveTo(x,-y,x,-y+r);
+  s.lineTo(x,y-r);
+  s.quadraticCurveTo(x,y,x-r,y);
+  s.lineTo(-x+r,y);
+  s.quadraticCurveTo(-x,y,-x,y-r);
+  s.lineTo(-x,-y+r);
+  s.quadraticCurveTo(-x,-y,-x+r,-y);
+  return s;
+}
+function extrude(s,depth,b) {
+  const g=new T.ExtrudeGeometry(s,{
+    depth,bevelEnabled:b>0,bevelSegments:3,
+    bevelThickness:b,bevelSize:b,curveSegments:12
+  });
+  g.center();
+  return g;
+}
+const blocks = new Map();
+function block(parent,mat,x,y,z,w,h,d,r=.045) {
+  const b=Math.min(.026,h*.18,w*.1,d*.18,r*.34);
+  const key=[w,h,d,r,b].join('/');
+  let g=blocks.get(key);
+  if(!g) {
+    g=extrude(roundRect(w-2*b,h-2*b,
+      Math.min(r,Math.min(w-2*b,h-2*b)*.48)),d-2*b,b);
+    blocks.set(key,g);
+  }
+  return mesh(parent,g,mat,x,y,z);
+}
+function plank(parent,mat,x,y,z,w,h,d,r=.045) {
+  // Draw the broad face in the texture's XY plane, then lay it flat.
+  const m=block(parent,mat,x,y,z,w,d,h,r);
+  m.rotation.x=-Math.PI/2;
+  return m;
+}
+function tube(parent,mat,pts,r=.03,n=24,sides=8,casts=true) {
+  const path=new T.CatmullRomCurve3(pts.map(p=>v(...p)));
+  return mesh(parent,new T.TubeGeometry(path,n,r,sides,false),mat,0,0,0,casts);
+}
+function rod(parent,mat,a,b,r=.025,bow=.009) {
+  return tube(parent,mat,[
+    a,[mix(a[0],b[0],.31),mix(a[1],b[1],.31)+bow,mix(a[2],b[2],.31)],
+    [mix(a[0],b[0],.68),mix(a[1],b[1],.68)+bow,mix(a[2],b[2],.68)],b
+  ],r,10,7);
+}
+function lathe(parent,mat,profile,x,y,z,segments=48) {
+  const g=new T.LatheGeometry(profile.map(p=>new T.Vector2(...p)),segments);
+  g.center();
+  return mesh(parent,g,mat,x,y,z);
+}
+function torus(parent,mat,x,y,z,r,t,casts=true) {
+  return mesh(parent,new T.TorusGeometry(r,t,10,56),mat,x,y,z,casts);
+}
+const aoPlane = new T.PlaneGeometry(1,1);
+function ao(parent,x,y,z,w,d,opacity=.58) {
+  const mat=new T.MeshBasicMaterial({
+    map:aoTex,transparent:true,opacity,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1
+  });
+  const m=mesh(parent,aoPlane,mat,x,y,z,false);
+  m.rotation.x=-Math.PI/2;
+  m.scale.set(w,d,1);
+  m.renderOrder=2;
+  return m;
+}
+function nail(parent,x,y,z,r=.026) {
+  return egg(parent,M.brass,x,y,z,r,r,.43*r);
+}
+function signTex(title,sub,bg='#e4c29b') {
+  return texture(384,160,(c,w,h)=>{
+    c.fillStyle=bg;c.fillRect(0,0,w,h);
+    c.strokeStyle='#846c56';c.lineWidth=3;
+    c.beginPath();c.roundRect(12,12,w-24,h-24,20);c.stroke();
+    c.fillStyle='#534e42';c.textAlign='center';c.textBaseline='middle';
+    c.font='bold 57px "PingFang SC","Microsoft YaHei",sans-serif';
+    c.fillText(title,w/2,63);
+    c.font='19px sans-serif';
+    c.fillText(sub,w/2,113);
+  });
+}
+function sign(parent,x,y,z,w,h,title,sub,bg) {
+  const g=group(parent,x,y,z);
+  block(g,M.lightWood,0,0,0,w+.036,h+.035,.045,.058);
+  mesh(g,new T.PlaneGeometry(w,h),
+    std('#ffffff',{map:signTex(title,sub,bg)}),0,0,.024,false);
+  return g;
+}
+
+const floor=mesh(scene,new T.PlaneGeometry(200,200),M.floor,0,-.343,0,false);
+floor.rotation.x=-Math.PI/2;
+ao(scene,0,-.339,.10,10.6,7.7,.54);
+plank(model,M.foot,0,-.215,0,7.95,.24,5.84,.63);
+plank(model,M.base,0,-.066,0,8.11,.18,6.00,.68);
+const groundY=.024;
+const plinthFace=sign(model,-2.79,-.115,2.999,.87,.225,'雨青壶','UMBRELLA MENDING','#d6d7be');
+plinthFace.rotation.z=-.027;
+
+const kettle=group(model,0,1.115,-.50);
+ao(model,.02,groundY+.006,-.53,5.65,3.05,.77);
+// Profile is listed from the inset mouth floor, over the rolled rim,
+// along the old shell, then down over the closed heel.
+const shellProfile=[
+  [0,-2.065],[.16,-2.069],[.29,-2.10],[.38,-2.18],
+  [.429,-2.31],[.447,-2.45],[.473,-2.53],[.512,-2.55],
+  [.547,-2.53],[.552,-2.48],[.518,-2.33],[.523,-2.17],
+  [.583,-1.94],[.727,-1.68],[.897,-1.34],[1.035,-.92],
+  [1.095,-.42],[1.099,.12],[1.064,.67],[.984,1.15],
+  [.846,1.59],[.642,1.94],[.394,2.17],[.171,2.26],[0,2.276]
+];
+const shellCenter=(-2.55+2.276)/2;
+const shell=lathe(kettle,M.iron,shellProfile,shellCenter,0,0,72);
+shell.rotation.z=-Math.PI/2;
+shell.material=[M.iron,M.inner];
+shell.geometry.clearGroups();
+for(let j=0;j<72;j++) {
+  const stride=(shellProfile.length-1)*6;
+  shell.geometry.addGroup(j*stride,6*6,1);
+  shell.geometry.addGroup(j*stride+6*6,stride-6*6,0);
+}
+const mouthLip=torus(kettle,M.edge,-2.516,.006,0,.517,.034);
+mouthLip.rotation.y=Math.PI/2;
+const heel=torus(kettle,M.edge,1.87,0,0,.680,.025);
+heel.rotation.y=Math.PI/2;
+function shellR(x) {
+  for(let i=8;i<shellProfile.length-1;i++) {
+    const [r,a]=shellProfile[i],[s,b]=shellProfile[i+1];
+    if(x>=a&&x<=b)return mix(r,s,(x-a)/(b-a));
+  }
+  return .5;
+}
+function onShell(x,ang,inset=0) {
+  const r=shellR(x)+inset;
+  return [x,Math.sin(ang)*r,Math.cos(ang)*r];
+}
+tube(kettle,M.edge,[-1.78,-1.07,-.19,.64,1.34,1.76].map(x=>onShell(x,-.67,.011)),.023,44);
+const dentPts = [[-1.46,.31],[-1.32,.38],[-1.17,.41],[-1.04,.395]];
+tube(kettle,M.rust,dentPts.map(([x,a])=>onShell(x,a,.012)),.014,20,7);
+// Two low wooden saddles prevent the round body from looking weightless.
+for(const x of [-1.24,1.18]) {
+  plank(model,M.endWood,x,.107,-.51,.35,.20,1.36,.07);
+}
+
+// Low counter: open timber slots and mismatched lengths of broken ribs.
+const low=group(model,-2.53,.004,-.04);
+low.rotation.y=-.38;
+ao(low,-.12,groundY+.005,.19,1.78,1.05,.70);
+block(low,M.endWood,0,.332,-.025,1.16,.61,.29);
+plank(low,M.lightWood,0,.665,.07,1.25,.12,.52,.062);
+plank(low,M.wood,0,.137,.097,1.16,.11,.48);
+plank(low,M.lightWood,0,.391,.12,1.13,.072,.44);
+for(const x of [-.55,-.185,.183,.55]) {
+  block(low,M.wood,x,.374,.167,.062,.54,.40);
+  nail(low,x,.60,.365,.019);
+}
+for(let i=0;i<7;i++) {
+  const x=-.47+.15*i;
+  const y=i%3===0?.44:.19;
+  tube(low,i%2?M.edge:M.rust,[
+    [x-.062,y,.16],[x-.026,y+.028,.239],[x+.037,y+.015,.283],
+    [x+.077,y+.031+(i%3)*.013,.326]
+  ],.012,12,6);
+}
+const lowSign=sign(low,-.05,.749,.255,.88,.25,'断骨分类','SHORT  /  LONG  /  HOOK');
+lowSign.rotation.z=.041;
+egg(low,M.coral,.462,.737,.06,.086,.035,.061);
+
+// A recessed-looking scar under the peeled panel, built against the shell
+// rather than pasted on a flat plane.
+function patchOnShell(parent,x0,x1,a0,a1,mat) {
+  const pos=[],idx=[],nx=14,ny=8;
+  for(let j=0;j<=ny;j++)for(let i=0;i<=nx;i++) {
+    const u=i/nx,q=j/ny, x=mix(x0,x1,u);
+    const a=mix(a0,a1,q)+Math.sin(u*Math.PI)*(.11-.09*q);
+    pos.push(...onShell(x,a,.012));
+    if(i<nx&&j<ny) {
+      const k=j*(nx+1)+i;
+      idx.push(k,k+1,k+nx+1,k+1,k+nx+2,k+nx+1);
+    }
+  }
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  g.setIndex(idx);g.computeVertexNormals();
+  const surf=mat.clone();surf.side=T.DoubleSide;
+  return mesh(parent,g,surf,0,0,0,false);
+}
+patchOnShell(kettle,-1.29,.66,.46,.98,M.inner);
+tube(kettle,M.rust,[-1.26,-.94,-.41,.1,.62].map((x,i)=>onShell(x,.96+.08*Math.sin(i),.018)),.026,25);
+
+// Cross-section of the peeled skin in the YZ plane; extrusion runs along X.
+// Inner curved edge bites into the kettle. The rounded outer lip stays visible.
+const mid=group(model,-.36,1.56,1.07);
+const peel=new T.Shape();
+peel.moveTo(-.61,.205);
+peel.bezierCurveTo(-.40,.04,-.10,-.12,.28,-.10);
+peel.quadraticCurveTo(.57,-.098,.675,.094);
+peel.quadraticCurveTo(.731,.162,.736,.071);
+peel.bezierCurveTo(.62,-.167,.13,-.236,-.245,-.112);
+peel.quadraticCurveTo(-.46,-.055,-.61,.11);
+peel.closePath();
+const peelGeo=extrude(peel,1.86,.033);
+const skin=mesh(mid,peelGeo,M.iron,0,0,.063);
+skin.rotation.y=-Math.PI/2;
+tube(mid,M.edge,[
+  [-.918,.097,.74],[-.47,.121,.757],[-.02,.121,.765],
+  [.45,.102,.753],[.918,.098,.734]
+],.028,32);
+for(const x of [-.64,.66]) {
+  rod(mid,M.brass,[x,-.105,.53],[x,-.49,-.31],.039);
+}
+for(let i=0;i<4;i++) {
+  const x=-.658+i*.428;
+  const board=plank(mid,i%3?M.wood:M.lightWood,x,.002,.218,.405,.09,.81,.051);
+  board.rotation.y=(i-1.5)*.017;
+}
+ao(mid,-.33,.052,.17,1.46,.78,.56);
+
+// Mid-level bench and its lean-to canopy.
+const booth=group(mid,-.08,.034,.216);
+for(const x of [-.67,.65]) {
+  rod(booth,M.wood,[x,.012,-.13],[x+.015,.87,-.14],.041);
+}
+for(const x of [-.49,.45]) {
+  block(booth,M.endWood,x,.229,-.035,.11,.47,.31);
+}
+plank(booth,M.lightWood,-.025,.458,.01,1.24,.10,.48,.065);
+plank(booth,M.endWood,0,.21,-.058,1.05,.066,.26);
+const boothSign=sign(booth,-.26,.34,.263,.66,.235,'补贴亭','PATCH & STITCH');
+boothSign.rotation.z=-.032;
+function awning(parent) {
+  const s=new T.Shape();
+  s.moveTo(-.42,.088);
+  s.bezierCurveTo(-.20,.14,.13,.09,.44,-.068);
+  s.quadraticCurveTo(.48,-.122,.409,-.129);
+  s.bezierCurveTo(.15,.014,-.13,.053,-.408,.031);
+  s.closePath();
+  const m=mesh(parent,extrude(s,1.42,.019),M.mint,-.13,.887,-.052);
+  m.rotation.y=-Math.PI/2;
+  for(let i=0;i<7;i++) {
+    const x=-.79+i*.219;
+    egg(parent,i%2?M.cotton:M.mint,x,.809,.362,.122,.043,.052);
+  }
+}
+awning(booth);
+for(const [x,y,z,w,h,d,tilt,mat] of [
+  [-.31,.534,.093,.30,.051,.22,-.14,M.blue],
+  [-.29,.567,.092,.25,.035,.185,.21,M.coral],
+  [-.338,.594,.116,.20,.025,.142,-.33,M.cotton],
+  [.27,.521,.086,.26,.036,.22,.13,M.plum]
+]) {
+  const swatch=plank(booth,mat,x,y,z,w,h,d,.031);
+  swatch.rotation.y=tilt;
+}
+const spool=lathe(booth,M.brass,[
+  [0,-.068],[.087,-.068],[.09,-.051],[.058,-.036],
+  [.058,.034],[.089,.048],[.089,.065],[0,.065]
+],.494,.568,.032,24);
+spool.rotation.z=-.11;
+for(const y of [.548,.56,.573,.585]) {
+  const t=torus(booth,M.thread,.496,y,.032,.06,.006);
+  t.rotation.x=Math.PI/2;
+}
+tube(booth,M.thread,[[.55,.573,.049],[.575,.531,.12],[.4,.514,.19],[.365,.52,.204]],.006,16,6);
+
+// Amber work lamp points back into the belly, away from the test bay.
+const lamp=group(mid,-.67,.65,-.19);
+tube(lamp,M.brass,[[0,.29,0],[-.037,.22,.078],[-.081,.155,.174],[-.077,.08,.184]],.023,20);
+const shade=lathe(lamp,M.brass,[
+  [.177,-.067],[.179,-.045],[.154,-.018],[.095,.046],
+  [.055,.075],[.041,.103],[.029,.105],[.028,.04],
+  [.057,.008],[.125,-.058],[.177,-.067]
+],-.077,.009,.184);
+egg(lamp,M.flame,-.077,-.045,.184,.100,.048,.100,false);
+const warm=new T.PointLight('#ffb870',13,3.6,2);
+warm.position.set(mid.position.x-.73,mid.position.y+.52,mid.position.z+.06);
+model.add(warm);
+
+// Upright kettle handle, with face-mounted riveted brackets.
+const handle=group(model,.45,1.11,-.48);
+for(const [x,y] of [[-.94,.80],[1.29,.64]]) {
+  const lug=block(handle,M.edge,x,y,.041,.36,.28,.19,.079);
+  lug.rotation.z=x<0?-.27:.35;
+  for(const dx of [-.099,.10])nail(handle,x+dx,y,.143,.047);
+}
+const handleCurve=[
+  [-.96,.79,.055],[-1.20,1.32,.048],[-1.12,2.14,.068],
+  [-.73,2.85,.085],[-.05,3.21,.10],[.64,3.12,.112],
+  [1.12,2.69,.12],[1.40,2.03,.113],[1.43,1.32,.09],[1.28,.67,.051]
+];
+tube(handle,M.iron,handleCurve,.112,66,12);
+tube(handle,M.lightWood,[
+  [-.77,2.81,.083],[-.46,3.07,.094],[-.05,3.21,.10],
+  [.31,3.18,.105],[.68,3.10,.112]
+],.137,34,12);
+for(const [x,y,z] of [[-.746,2.84,.086],[.66,3.105,.112]]) {
+  const cap=torus(handle,M.brass,x,y,z,.131,.026);
+  cap.rotation.y=Math.PI/2;
+  cap.rotation.x=x<0?.57:-.24;
+}
+
+// Side stair: three visibly separate runs on curved stringers.
+const stairs=group(model);
+function flight(a,b,n,width) {
+  const [ax,ay,az]=a,[bx,by,bz]=b;
+  const dx=bx-ax,dz=bz-az,len=Math.hypot(dx,dz);
+  const ox=-dz/len,oz=dx/len;
+  const yaw=-Math.atan2(dz,dx);
+  for(const edge of [-.36,.36]) {
+    const x=ox*width*edge,z=oz*width*edge;
+    rod(stairs,M.endWood,[ax+x,ay-.13,az+z],[bx+x,by-.15,bz+z],.054,-.012);
+  }
+  for(let i=0;i<n;i++) {
+    const q=(i+.5)/n;
+    const x=mix(ax,bx,q),z=mix(az,bz,q),y=mix(ay,by,(i+1)/n);
+    const p=plank(stairs,i%3?M.wood:M.lightWood,x,y-.052,z,len/n+.069,.124,width,.046);
+    p.rotation.y=yaw+range(-.027,.027);
+    if(i===0||i===n-1) {
+      const xx=x+ox*.31*width,zz=z+oz*.31*width;
+      egg(stairs,M.brass,xx,y+.013,zz,.018,.008,.018);
+    }
+  }
+}
+ao(model,-2.11,groundY+.007,1.60,1.81,.97,.56);
+flight([-2.73,.045,1.45],[-1.49,.77,1.86],5,.61);
+plank(stairs,M.lightWood,-1.49,.71,1.87,.40,.14,.64,.066);
+flight([-1.45,.775,1.88],[-.63,1.60,1.93],4,.62);
+plank(stairs,M.lightWood,-.49,1.546,1.85,.53,.125,.62,.055);
+flight([-.16,1.61,1.89],[1.69,2.53,1.43],5,.54);
+for(const [x,y,z] of [[-2.53,.18,1.52],[-1.48,.72,1.88],[-.56,1.48,1.87],[1.63,2.42,1.44]]) {
+  const anchorZ=z-.31, anchorY=Math.max(.33,y-.29);
+  rod(stairs,M.brass,[x,y-.104,z],[x,anchorY,anchorZ],.033,-.025);
+  egg(stairs,M.edge,x,anchorY,anchorZ,.082,.068,.035);
+}
+
+// Test balcony: dry standing ledge plus a separate metal catch pan.
+const test=group(model,2.01,2.49,.83);
+rod(test,M.edge,[-.56,-.093,-.43],[-.57,-.63,-.77],.053);
+rod(test,M.edge,[.50,-.095,-.40],[.37,-.71,-.78],.055);
+plank(test,M.endWood,0,-.084,.07,1.53,.17,1.24,.11);
+plank(test,M.wood,-.19,.024,.46,1.10,.082,.45,.055);
+plank(test,M.edge,.14,.021,-.055,1.09,.10,.79,.093);
+plank(test,M.inner,.14,.076,-.055,.99,.025,.69,.092);
+egg(test,M.puddle,.175,.093,-.029,.43,.017,.277,false);
+for(const z of [-.41,.314]) {
+  block(test,M.edge,.14,.12,z,1.06,.091,.065,.03);
+}
+for(const x of [-.377,.661]) {
+  block(test,M.edge,x,.12,-.046,.065,.092,.72,.03);
+}
+const testSign=sign(test,.20,-.105,.705,.79,.244,'试雨架','DRIP CHECK','#ced2bb');
+testSign.rotation.z=.038;
+
+// Rack suspended from the tall handle. Only the short manifold drips.
+const rack=group(test,.035,1.08,-.135);
+tube(model,M.brass,[
+  [1.045,4.19,-.365],[1.275,4.064,-.278],[1.69,3.88,.10],
+  [2.01,3.66,.64],[2.045,3.57,.695]
+],.032,30);
+for(const [a,b] of [
+  [[1.53,3.767,-.365],[1.54,3.57,.69]],
+  [[1.82,3.17,-.390],[2.53,3.565,.69]]
+])rod(model,M.edge,a,b,.025);
+rod(rack,M.edge,[-.54,0,0],[.54,0,0],.042,0);
+for(const x of [-.39,-.02,.36]) {
+  const nozzle=lathe(rack,M.brass,[
+    [.018,-.048],[.034,-.045],[.038,-.014],[.063,.006],
+    [.056,.043],[.039,.05],[.021,.029],[.018,-.048]
+  ],x,-.033,0,22);
+  nozzle.rotation.z=x*.067;
+}
+const wetMark=torus(test,M.brass,.67,.25,-.36,.069,.015);
+wetMark.rotation.y=Math.PI/2;
+
+// Hand-fed short chute: upper handoff shelf -> downhill cradle -> end stop.
+// No belts, gears, motors, or animation moving umbrellas through the chute.
+const chuteStart=v(.47,2.919,1.415);
+const chuteEnd=v(1.665,2.690,.905);
+const chute=group(model);
+const runoff=new T.Vector3().subVectors(chuteEnd,chuteStart);
+const runLength=runoff.length();
+const tangent=runoff.clone().normalize();
+const across=v(0,1,0).cross(tangent).normalize();
+const up=tangent.clone().cross(across).normalize();
+chute.position.copy(chuteStart).lerp(chuteEnd,.5);
+chute.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(tangent,across,up));
+// Local X follows the run, local Y spans it, local Z points up.
+block(chute,M.lightWood,0,0,-.052,runLength+.058,.35,.107,.064);
+block(chute,M.inner,0,0,.008,runLength+.012,.268,.029,.048);
+for(const y of [-.153,.153]) {
+  tube(chute,M.edge,[
+    [-runLength*.5,y,.031],[-runLength*.21,y,.058],
+    [runLength*.21,y,.058],[runLength*.5,y,.070]
+  ],.034,23);
+}
+block(chute,M.wood,runLength*.493,0,.065,.102,.367,.155,.044);
+for(const x of [-.45,.11,.50]) {
+  egg(chute,M.brass,x,-.148,.055,.022,.022,.015);
+}
+plank(model,M.lightWood,.38,2.864,1.405,.35,.10,.43,.051);
+rod(model,M.brass,[.42,2.828,1.37],[.26,2.092,1.45],.045);
+rod(model,M.brass,[1.62,2.665,.934],[1.57,2.43,.917],.045);
+
+// Umbrellas use sewn, scalloped gores, a curved hook and a ferrule.
+function openUmbrella(parent,scale,colors) {
+  const g=group(parent);
+  g.scale.setScalar(scale);
+  const n=8;
+  const surf=(a,r)=>{
+    const seam=Math.pow(Math.sin(n*a*.5),2);
+    const rr=r*(1-.09*seam*r*r);
+    return [Math.cos(a)*rr*.51,.259*(1-Math.pow(r,1.53))-.039*r,Math.sin(a)*rr*.51];
+  };
+  for(let part=0;part<n;part++) {
+    const p=[],idx=[],na=8,nr=9;
+    for(let j=0;j<=nr;j++)for(let i=0;i<=na;i++) {
+      p.push(...surf((part+i/na)*TAU/n,Math.max(.002,j/nr)));
+      if(j<nr&&i<na) {
+        const k=j*(na+1)+i;
+        idx.push(k,k+na+1,k+1,k+1,k+na+1,k+na+2);
+      }
+    }
+    const geo=new T.BufferGeometry();
+    geo.setAttribute('position',new T.Float32BufferAttribute(p,3));
+    geo.setIndex(idx);geo.computeVertexNormals();
+    const mat=colors[part%colors.length].clone();
+    mat.side=T.DoubleSide;
+    mesh(g,geo,mat);
+    const a=part*TAU/n;
+    const seam=[.045,.31,.64,1].map(r=>surf(a,r));
+    tube(g,M.thread,seam.map(([x,y,z])=>[x,y+.006,z]),.0065,15,5);
+    const [x,y,z]=surf(a,1);
+    egg(g,M.brass,x,y,z,.023,.017,.023);
+  }
+  rod(g,M.brass,[0,-.435,0],[0,.291,0],.015,.003);
+  tube(g,M.wood,[[0,-.40,0],[0,-.48,0],[.042,-.523,0],[.105,-.495,0],[.11,-.448,0]],.029,20);
+  egg(g,M.brass,0,.291,0,.03,.042,.03);
+  return g;
+}
+const samplePivot=group(test,-.034,.70,-.158);
+const sample=openUmbrella(samplePivot,.61,[M.blue,M.mint,M.blue,M.cotton]);
+sample.rotation.z=-.18;
+tube(test,M.brass,[[-.035,1.085,-.135],[-.035,1.015,-.137],[-.035,.94,-.146],[-.035,.888,-.158]],.012,12);
+function closedUmbrella(parent,x,y,z,length,color) {
+  const g=group(parent,x,y,z);
+  const l=length/2;
+  lathe(g,color,[
+    [0,-l],[.017,-l],[.026,-l*.73],[.046,-l*.15],
+    [.066,l*.32],[.052,l*.52],[.028,l*.62],[0,l*.63]
+  ],0,-l*.185,0,28);
+  const belt=torus(g,M.thread,0,l*.045,0,.053,.012);
+  belt.rotation.x=Math.PI/2;
+  rod(g,M.brass,[0,-l-.045,0],[0,l*.79,0],.011,.001);
+  tube(g,M.wood,[[0,l*.64,0],[0,l*.94,0],[.042,l*1.08,0],[.085,l*1.01,0],[.088,l*.83,0]],.020,15);
+  return g;
+}
+const waiting=closedUmbrella(chute,-.11,-.008,.081,.63,M.plum);
+waiting.rotation.z=Math.PI/2-.072;
+const spare=closedUmbrella(model,-2.05,.45,.99,.71,M.mint);
+spare.rotation.z=-.24;
+spare.rotation.x=.20;
+
+// The cat wears no accessories: silhouette, ears and nose do the acting.
+const cat=group(test,.445,.111,.355);
+cat.rotation.y=-.26;
+ao(test,.445,.076,.37,.58,.53,.62);
+const breathing=group(cat,0,.193,-.034);
+egg(breathing,M.cat,0,.015,0,.18,.202,.173);
+egg(breathing,M.catShade,0,-.058,.104,.124,.127,.090);
+for(const x of [-.097,.10])egg(cat,M.cat,x,.052,.124,.075,.063,.104);
+tube(cat,M.cat,[
+  [.125,.105,-.12],[.223,.059,-.15],[.291,.056,-.05],
+  [.272,.055,.059],[.197,.060,.086]
+],.046,26,10);
+const head=group(cat,0,.353,.034);
+egg(head,M.cat,0,0,0,.192,.157,.158);
+function ear(parent,x,lean) {
+  const s=new T.Shape();
+  s.moveTo(-.069,-.052);
+  s.quadraticCurveTo(-.079,.022,-.031,.110);
+  s.quadraticCurveTo(-.006,.153,.025,.117);
+  s.quadraticCurveTo(.079,.034,.068,-.056);
+  s.closePath();
+  const g=group(parent,x,.123,-.018);
+  g.rotation.z=lean;
+  mesh(g,extrude(s,.059,.021),M.cat);
+  const pink=mesh(g,extrude(s,.017,.009),M.pink,0,.004,.042);
+  pink.scale.set(.59,.62,.48);
+  return g;
+}
+const ears=[ear(head,-.126,.23),ear(head,.126,-.21)];
+for(const x of [-.053,.053])egg(head,M.cat,x,-.051,.128,.067,.054,.051);
+const nose=egg(head,M.pink,0,-.029,.175,.035,.024,.024);
+const eyes=[];
+for(const x of [-.083,.083]) {
+  eyes.push(egg(head,M.ink,x,.019,.142,.024,.028,.012));
+  egg(head,M.catShade,x-.006,.027,.152,.006,.007,.003);
+  for(const k of [-1,1]) {
+    const sg=Math.sign(x);
+    tube(head,M.thread,[
+      [x*1.15,-.063,.156],[x*1.48,-.061+k*.012,.16],
+      [x*1.82,-.058+k*.022,.154],[x*2.05,-.056+k*.028,.142]
+    ],.0035,11,5,false);
+  }
+}
+
+// Small wet-weather traces; no ambient rainfall outside the test balcony.
+const sways=[];
+const clusters=[
+  [-3.3,-1.72],[-3.25,1.77],[-1.65,-2.12],
+  [.49,-2.31],[2.63,-1.71],[3.20,.41],[2.80,1.95],[-.81,2.39]
+];
+for(let ci=0;ci<clusters.length;ci++) {
+  const [x,z]=clusters[ci];
+  ao(model,x,groundY+.004,z,.81,.59,.32);
+  for(let j=0;j<3;j++) {
+    const a=range(0,TAU),d=range(.09,.34),s=range(.067,.158);
+    const o=egg(model,pick([M.basalt,M.pebble,M.chalk]),
+      x+Math.cos(a)*d,groundY+s*.22,z+Math.sin(a)*d,s,s*.48,s*range(.64,1.19));
+    o.rotation.y=range(0,TAU);
+  }
+  if(ci%2===0||ci===7) {
+    const tuft=group(model,x,groundY-.006,z);
+    egg(tuft,M.darkMoss,0,.039,0,.129,.063,.115);
+    for(let k=0;k<4;k++) {
+      const a=k*1.8+range(-.3,.3);
+      const f=egg(tuft,M.leaf,Math.cos(a)*.074,range(.065,.124),Math.sin(a)*.074,.039,.10,.026);
+      f.rotation.z=-Math.cos(a)*.73;
+      f.rotation.x=Math.sin(a)*.68;
+    }
+    sways.push({g:tuft,p:x*.87+z*.5});
+  }
+}
+for(let i=0;i<6;i++) {
+  const x=mix(-2.93,-1.33,i/5)+range(-.10,.10);
+  const stone=egg(model,i%3?M.pebble:M.chalk,x,groundY+.021,
+    2.34+Math.sin(i*.78)*.17,range(.12,.17),.042,range(.09,.15));
+  stone.rotation.y=range(-1,1);
+}
+
+// Individual drops are world-resolved against the umbrella, pan or nose.
+// The animated nose drop's final point is attached to the moving head.
+const drops=[];
+const rainGeo=new T.SphereGeometry(1,10,7);
+const panTop=2.60;
+for(const [x0,z0,stop] of [
+  [1.65,.69,3.36],[2.025,.69,3.35],[2.405,.692,panTop],
+  [2.49,.85,panTop],[2.57,.92,panTop],[2.35,.88,panTop]
+]) {
+  const m=mesh(model,rainGeo,M.rain,x0,3.44,z0,false);
+  drops.push({m,x:x0,z:z0,stop,phase:range(0,1),speed:range(.83,1.29)});
+}
+const noseDrop=mesh(model,rainGeo,M.water,2.0,3.4,.9,false);
+const sparkMat=M.rain.clone();
+sparkMat.opacity=.83;
+const noseSplash=[];
+for(let i=0;i<3;i++)noseSplash.push(mesh(model,rainGeo,sparkMat,0,0,0,false));
+const ripples=[];
+for(let i=0;i<3;i++) {
+  const mat=M.ring.clone();
+  const r=mesh(test,new T.RingGeometry(.90,1,36),mat,.30+i*.05,.113,-.04+i*.038,false);
+  r.rotation.x=-Math.PI/2;
+  r.renderOrder=1;
+  ripples.push(r);
+}
+const nosePos=v(0,0,0);
+const impactFrom=v(2.404,3.456,.694);
+const hit=1.01,period=5.3;
+function animateScene(t) {
+  const u= t%period, motion=reduced.matches?0:1;
+  const reaction=Math.max(0,u-hit);
+  const k=motion*(u>=hit?Math.sin(reaction*18)*Math.exp(-reaction*7.6):0);
+  const blink=(u>=hit?Math.exp(-Math.pow((u-hit-.068)/.077,2)):0)*motion;
+  const breathe=Math.sin(t*2.45+.5)*.034*motion;
+  breathing.scale.set(1-breathe*.5,1+breathe,1-breathe*.5);
+  breathing.position.y=.193+breathe*.10;
+  head.rotation.x=-k*.19+Math.sin(t*1.24)*.022*motion;
+  head.position.y=.353-k*.037;
+  head.position.z=.034-k*.029;
+  ears[0].rotation.z=.23+k*.34;
+  ears[1].rotation.z=-.21-k*.28;
+  for(const eye of eyes)eye.scale.y=.028*(1-.90*blink);
+  samplePivot.rotation.z=Math.sin(t*1.67)*.038*motion;
+  samplePivot.rotation.x=Math.sin(t*1.22+1)*.033*motion;
+  sways.forEach(({g,p})=>{
+    g.rotation.z=Math.sin(t*1.38+p)*.065*motion;
+    g.rotation.x=Math.sin(t*1.06+p+.4)*.032*motion;
+  });
+  for(const d of drops) {
+    const q=motion?(t*d.speed+d.phase)%1:d.phase;
+    d.m.position.set(d.x,3.465-(3.465-d.stop)*q*q,d.z);
+    d.m.scale.set(.009,.021+.027*q,.010);
+  }
+  nose.getWorldPosition(nosePos);
+  const q=clamp(u/hit,0,1);
+  const contact=u>=hit&&u<hit+.27;
+  noseDrop.visible=!!motion&&(u<hit||contact);
+  if(u<hit) {
+    noseDrop.position.copy(impactFrom).lerp(nosePos,q*q);
+    noseDrop.scale.set(.020,.025+.028*q,.020);
+  } else {
+    noseDrop.position.copy(nosePos).add(v(0,.015,.012));
+    const shrink=1-clamp((u-hit)/.27,0,1)*.86;
+    noseDrop.scale.set(.032*shrink,.017*shrink,.026*shrink);
+  }
+  for(let i=0;i<noseSplash.length;i++) {
+    const s=noseSplash[i],d=(u-hit)/.29;
+    s.visible=!!motion&&d>=0&&d<1;
+    if(s.visible) {
+      const side=i-1;
+      s.position.copy(nosePos).add(v(side*.087*d,.015+.13*d-.16*d*d,.021+.08*d));
+      s.scale.setScalar(.013*(1-.69*d));
+    }
+  }
+  for(let i=0;i<ripples.length;i++) {
+    const r=ripples[i],p=motion?(t*.85+i*.317)%1:.24+i*.11;
+    r.scale.setScalar(.018+p*.122);
+    r.material.opacity=.52*Math.pow(1-p,1.6);
+  }
+}
+
+// 29° camera. Frame against the oriented bounding-box corners at the
+// home angle; the narrow horizontal FOV on portrait windows is respected.
+const camera = new T.PerspectiveCamera(29,1,.08,160);
+const worldUp=v(0,1,0);
+const focus=v(-.02,1.68,.01);
+const home={yaw:-.58,pitch:.421};
+const state={yaw:home.yaw,pitch:home.pitch,zoom:1};
+const goal={...state};
+const bounds=new T.Box3().setFromObject(model);
+const corners=[];
+for(const x of [bounds.min.x,bounds.max.x])
+for(const y of [bounds.min.y,bounds.max.y])
+for(const z of [bounds.min.z,bounds.max.z])corners.push(v(x,y,z).sub(focus));
+function direction(yaw,pitch) {
+  return v(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch));
+}
+let fitDistance=18,aspect=1;
+function refit() {
+  const dir=direction(home.yaw,home.pitch);
+  const right=worldUp.clone().cross(dir).normalize();
+  const up=dir.clone().cross(right).normalize();
+  const th=Math.tan(T.MathUtils.degToRad(camera.fov/2));
+  fitDistance=0;
+  for(const p of corners) {
+    fitDistance=Math.max(fitDistance,p.dot(dir)+
+      Math.max(Math.abs(p.dot(right))/(th*aspect),Math.abs(p.dot(up))/th)*1.10);
+  }
+}
+function resize() {
+  const w=window.innerWidth,h=Math.max(1,window.innerHeight);
+  aspect=w/h;
+  camera.aspect=aspect;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w,h,false);
+  refit();
+}
+window.addEventListener('resize',resize);
+resize();
+
+const pointers=new Map();
+function span() {
+  const [a,b]=pointers.values();
+  return b?Math.hypot(a.x-b.x,a.y-b.y):0;
+}
+function turn(dx,dy) {
+  goal.yaw-=dx*.005;
+  goal.pitch=clamp(goal.pitch+dy*.004,.12,1.12);
+}
+function zoomBy(factor) {
+  goal.zoom=clamp(goal.zoom*factor,.64,1.75);
+}
+function reset() {
+  // Shortest angular path back to home after any number of revolutions.
+  goal.yaw=state.yaw+Math.atan2(Math.sin(home.yaw-state.yaw),Math.cos(home.yaw-state.yaw));
+  goal.pitch=home.pitch;
+  goal.zoom=1;
+}
+canvas.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='mouse'&&e.button!==0)return;
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+});
+canvas.addEventListener('pointermove',e=>{
+  const old=pointers.get(e.pointerId);
+  if(!old)return;
+  const before=span();
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pointers.size===1)turn(e.clientX-old.x,e.clientY-old.y);
+  else if(pointers.size===2&&before>4&&span()>4)zoomBy(before/span());
+});
+for(const ev of ['pointerup','pointercancel','lostpointercapture']) {
+  canvas.addEventListener(ev,e=>pointers.delete(e.pointerId));
+}
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  const unit=e.deltaMode===1?16:e.deltaMode===2?innerHeight:1;
+  zoomBy(Math.exp(clamp(e.deltaY*unit,-180,180)*.0013));
+},{passive:false});
+canvas.addEventListener('dblclick',reset);
+canvas.addEventListener('keydown',e=>{
+  switch(e.key) {
+    case 'ArrowLeft':turn(-26,0);break;
+    case 'ArrowRight':turn(26,0);break;
+    case 'ArrowUp':turn(0,23);break;
+    case 'ArrowDown':turn(0,-23);break;
+    case '+':case '=':zoomBy(.89);break;
+    case '-':zoomBy(1.12);break;
+    case '0':case 'Home':reset();break;
+    default:return;
+  }
+  e.preventDefault();
+});
+
+let last=0,t=0;
+renderer.setAnimationLoop(ms=>{
+  const dt=last?Math.min(.05,(ms-last)/1000):1/60;
+  last=ms;
+  if(!reduced.matches)t+=dt;
+  const damping=reduced.matches?1:1-Math.pow(1-.075,dt*60);
+  state.yaw=mix(state.yaw,goal.yaw,damping);
+  state.pitch=mix(state.pitch,goal.pitch,damping);
+  state.zoom=mix(state.zoom,goal.zoom,damping);
+  camera.position.copy(focus)
+    .addScaledVector(direction(state.yaw,state.pitch),fitDistance*state.zoom);
+  camera.lookAt(focus);
+  animateScene(t);
+  renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>

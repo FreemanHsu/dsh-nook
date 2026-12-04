@@ -1,0 +1,760 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#d6dfd4">
+  <title>榉木兔剧场 · 自动玩具坊</title>
+  <style>
+    * { box-sizing: border-box }
+    html, body { width:100%; height:100%; margin:0; overflow:hidden }
+    body { background:#d6dfd4; font-family:Nunito,"PingFang SC",sans-serif }
+    canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab }
+    canvas:active { cursor:grabbing }
+    #error {
+      position:fixed; inset:40% 10% auto; text-align:center;
+      color:#504b40; line-height:1.7;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="view" aria-label="自动玩具坊。左侧两层制作间与右侧木兔舞台由同一根曲柄轴联动。"></canvas>
+  <div id="error" role="status"></div>
+  <style>
+/* Background chrome: the dioramas ship drag hints, toolbars and a station
+   readout for standalone use; as a backdrop they would float over chat text. */
+aside, nav, header, section.line, button { display: none !important; }
+</style>
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var nextId = 1e9;
+  var held = new Map();
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId++;
+    held.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (held.delete(id)) return;
+    nativeCancel(id);
+  };
+  function drain() {
+    var queued = held;
+    held = new Map();
+    queued.forEach(function (callback) {
+      nativeRaf(function (time) { callback(time); });
+    });
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (data === null || typeof data !== 'object' || data.__nookScene !== true) return;
+    if (data.action === 'pause') {
+      paused = true;
+    } else if (data.action === 'resume' && paused) {
+      paused = false;
+      drain();
+    }
+  });
+})();
+</script>
+<script type="module">
+    import("./three.module.min.js")
+      .then(startWorkshop)
+      .catch(error => {
+        document.querySelector("#error").textContent =
+          "工坊未能打开，请检查网络连接以及浏览器的 WebGL 支持。";
+        console.error(error);
+      });
+
+    function startWorkshop(T) {
+      const canvas = document.querySelector("#view");
+      const renderer = new T.WebGLRenderer({
+        canvas, antialias:true, alpha:false, powerPreference:"high-performance"
+      });
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.outputColorSpace = T.SRGBColorSpace;
+      renderer.toneMapping = T.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.07;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = T.PCFSoftShadowMap;
+
+      const scene = new T.Scene();
+      scene.background = new T.Color("#d6dfd4");
+      scene.fog = new T.FogExp2("#d6dfd4", .022);
+      const camera = new T.PerspectiveCamera(30, 1, .1, 180);
+      const V = (x,y,z) => new T.Vector3(x,y,z);
+      const TAU = Math.PI * 2;
+      const clamp = T.MathUtils.clamp;
+      let seed = 41871;
+      function random() {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      }
+      function group(parent, x=0, y=0, z=0) {
+        const item = new T.Group();
+        parent.add(item);
+        item.position.set(x,y,z);
+        return item;
+      }
+      function mesh(parent, geo, mat, x=0, y=0, z=0) {
+        const item = new T.Mesh(geo, mat);
+        item.position.set(x,y,z);
+        item.castShadow = true;
+        item.receiveShadow = true;
+        parent.add(item);
+        return item;
+      }
+      function texture(w,h,draw) {
+        const c = document.createElement("canvas");
+        c.width=w; c.height=h;
+        draw(c.getContext("2d"),w,h);
+        const t = new T.CanvasTexture(c);
+        t.colorSpace = T.SRGBColorSpace;
+        t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        return t;
+      }
+      function woodgrain() {
+        const tex = texture(512,256,(ctx,w,h) => {
+          ctx.fillStyle="#f6e3ca";
+          ctx.fillRect(0,0,w,h);
+          for(let i=0;i<260;i++) {
+            const y=random()*h, phase=random()*TAU, a=.4+random()*2;
+            ctx.beginPath();
+            for(let x=0;x<=w;x+=4) {
+              const v=y+a*Math.sin(x/w*TAU+phase)+.8*Math.sin(x/w*TAU*3+phase);
+              if(!x) ctx.moveTo(x,v); else ctx.lineTo(x,v);
+            }
+            ctx.lineWidth=.4+random()*1.3;
+            ctx.strokeStyle=`rgba(117,72,38,${.03+random()*.12})`;
+            ctx.stroke();
+          }
+          for(let i=0;i<3;i++) {
+            const x=55+random()*400, y=25+random()*200;
+            for(let j=1;j<5;j++) {
+              ctx.beginPath();
+              ctx.ellipse(x,y,j*6,j*1.35,.035,0,TAU);
+              ctx.strokeStyle="rgba(110,69,40,.10)";
+              ctx.stroke();
+            }
+          }
+        });
+        tex.wrapS=tex.wrapT=T.RepeatWrapping;
+        tex.repeat.set(.66,.75);
+        return tex;
+      }
+      const grain=woodgrain();
+      function timber(color) {
+        return new T.MeshStandardMaterial({
+          color, map:grain, roughness:.69, metalness:.025
+        });
+      }
+      function lacquer(color,coat=.42) {
+        return new T.MeshPhysicalMaterial({
+          color,roughness:.39,metalness:.025,clearcoat:coat,clearcoatRoughness:.16
+        });
+      }
+      const oak=timber("#dfaa73"), maple=timber("#ffddb2");
+      const walnut=timber("#976747"), pine=timber("#f1c58e");
+      const green=lacquer("#799d8d"), darkGreen=lacquer("#456f65");
+      const sage=lacquer("#b7c8a5"), cream=lacquer("#fff0ce");
+      const red=lacquer("#bd6356"), rose=lacquer("#e4a598");
+      const catFur=lacquer("#d39862",.22), ink=lacquer("#493e37");
+      const brass=new T.MeshStandardMaterial({
+        color:"#d3aa65",metalness:.79,roughness:.31
+      });
+      const steel=new T.MeshStandardMaterial({
+        color:"#aec3bd",metalness:.72,roughness:.36
+      });
+      const sphere=new T.SphereGeometry(1,32,22);
+      function oval(p,x,y,z,a,b,c,m) {
+        const o=mesh(p,sphere,m,x,y,z);
+        o.scale.set(a,b,c);
+        return o;
+      }
+      function roundedShape(w,h,r) {
+        const s=new T.Shape();
+        const x=-w/2,y=-h/2;
+        r=Math.min(r,w*.49,h*.49);
+        s.moveTo(x+r,y);
+        s.lineTo(x+w-r,y);
+        s.quadraticCurveTo(x+w,y,x+w,y+r);
+        s.lineTo(x+w,y+h-r);
+        s.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+        s.lineTo(x+r,y+h);
+        s.quadraticCurveTo(x,y+h,x,y+h-r);
+        s.lineTo(x,y+r);
+        s.quadraticCurveTo(x,y,x+r,y);
+        return s;
+      }
+      function extrude(s,d,b=.018) {
+        const geo=new T.ExtrudeGeometry(s,{
+          depth:d,bevelEnabled:b>0,bevelThickness:b,bevelSize:b,
+          bevelSegments:3,curveSegments:16,steps:1
+        });
+        geo.center();
+        return geo;
+      }
+      const boardCache=new Map();
+      function board(p,x,y,z,w,h,d,m,r=.055) {
+        const key=[w,h,d,r].join("/");
+        if(!boardCache.has(key)) {
+          const b=Math.min(r*.48,d*.19,h*.19,w*.19);
+          boardCache.set(key,extrude(roundedShape(w-2*b,h-2*b,r),d-2*b,b));
+        }
+        return mesh(p,boardCache.get(key),m,x,y,z);
+      }
+      function rod(p,a,b,r,m,rEnd=r) {
+        const diff=b.clone().sub(a);
+        const geo=new T.CylinderGeometry(rEnd,r,diff.length(),24);
+        const o=mesh(p,geo,m);
+        o.position.copy(a).lerp(b,.5);
+        o.quaternion.setFromUnitVectors(V(0,1,0),diff.normalize());
+        return o;
+      }
+      function tube(p,coords,r,m) {
+        const curve=new T.CatmullRomCurve3(coords.map(a=>V(...a)));
+        return mesh(p,new T.TubeGeometry(curve,24,r,10,false),m);
+      }
+      function turned(p,x,y,z,profile,m) {
+        const geo=new T.LatheGeometry(profile.map(([a,b])=>new T.Vector2(a,b)),48);
+        geo.center();
+        return mesh(p,geo,m,x,y,z);
+      }
+      function ring(p,x,y,z,r,thick,m) {
+        return mesh(p,new T.TorusGeometry(r,thick,12,48),m,x,y,z);
+      }
+      const aoTexture=texture(128,128,(ctx,w,h)=>{
+        const g=ctx.createRadialGradient(64,64,2,64,64,63);
+        g.addColorStop(0,"rgba(57,44,34,.48)");
+        g.addColorStop(.45,"rgba(64,50,40,.23)");
+        g.addColorStop(1,"rgba(64,50,40,0)");
+        ctx.fillStyle=g; ctx.fillRect(0,0,w,h);
+      });
+      const aoMat=new T.MeshBasicMaterial({
+        map:aoTexture,transparent:true,depthWrite:false,polygonOffset:true,
+        polygonOffsetFactor:-1
+      });
+      function contact(p,x,y,z,w,d) {
+        const o=mesh(p,new T.PlaneGeometry(w,d),aoMat,x,y+.004,z);
+        o.rotation.x=-Math.PI/2;
+        o.castShadow=o.receiveShadow=false;
+        return o;
+      }
+
+      // In-memory reflection studio.
+      const studio=new T.Scene();
+      studio.background=new T.Color("#b7b7a9");
+      function softbox(x,y,z,w,h,power,color) {
+        const m=new T.MeshBasicMaterial({
+          color:new T.Color(color).multiplyScalar(power),side:T.DoubleSide
+        });
+        const o=mesh(studio,new T.PlaneGeometry(w,h),m,x,y,z);
+        o.lookAt(0,0,0);
+      }
+      softbox(-5,8,5,8,8,4,"#fff2d9");
+      softbox(6,3,-2,4,9,2.3,"#d6eeee");
+      const generator=new T.PMREMGenerator(renderer);
+      const environment=generator.fromScene(studio,.045);
+      scene.environment=environment.texture;
+      generator.dispose();
+      studio.traverse(o=>{
+        if(o.isMesh) { o.geometry.dispose(); o.material.dispose(); }
+      });
+      scene.add(new T.HemisphereLight("#fff2dc","#c2d7cf",1.15));
+      const sun=new T.DirectionalLight("#ffedce",2.25);
+      sun.position.set(-5,10,7);
+      sun.castShadow=true;
+      sun.shadow.mapSize.set(2048,2048);
+      Object.assign(sun.shadow.camera,{
+        left:-8,right:8,top:7,bottom:-7,near:.5,far:35
+      });
+      sun.shadow.camera.updateProjectionMatrix();
+      sun.shadow.normalBias=.014;
+      sun.shadow.bias=-.00022;
+      scene.add(sun);
+      const rim=new T.DirectionalLight("#e0f5f4",1);
+      rim.position.set(4,6,-6);
+      scene.add(rim);
+
+      const floor=mesh(scene,new T.PlaneGeometry(180,180),
+        new T.MeshStandardMaterial({color:"#c6d3c9",roughness:.94}));
+      floor.rotation.x=-Math.PI/2;
+      floor.castShadow=false;
+      const toy=group(scene);
+      contact(scene,0,.008,0,13,7.1);
+      board(toy,0,.22,0,10.8,.4,4.5,darkGreen,.20);
+      board(toy,0,.44,0,10.66,.14,4.38,brass,.10);
+      board(toy,0,.59,0,10.72,.26,4.42,oak,.14);
+      board(toy,0,.72,0,10.49,.10,4.20,sage,.08);
+      const base=.77, upper=2.67;
+      const shop=group(toy,-1.72,0,-.07);
+      const roomWidth=3.94;
+      function deck(p,y,w,d,m) {
+        board(p,0,y-.12,0,w,.24,d,m,.075);
+        for(let i=0;i<6;i++) {
+          const strip=d/6;
+          board(p,0,y+.025,(i-2.5)*strip,w-.045,.05,strip-.014,
+            i%3===0?maple:pine,.025);
+        }
+      }
+      deck(shop,.91,roomWidth,2.95,walnut);
+      deck(shop,upper-.05,roomWidth,2.95,walnut);
+      for(const x of [-1.79,1.79]) {
+        for(const z of [-1.29,1.28]) {
+          board(shop,x,1.78,z,.19,1.89,.21,oak);
+          board(shop,x,1.03,z,.29,.20,.30,walnut);
+          board(shop,x,2.46,z,.34,.20,.31,walnut);
+        }
+        board(shop,x,3.74,-1.29,.2,2.24,.22,oak);
+      }
+      board(shop,0,1.71,-1.34,3.59,1.53,.12,green);
+      board(shop,0,3.74,-1.37,3.73,1.98,.14,sage);
+      board(shop,0,4.79,-1.30,4.03,.19,.26,walnut);
+      // Half-depth striped canvas awning preserves the view of the worktable.
+      const canopy=group(shop,0,4.82,-.91);
+      canopy.rotation.x=.12;
+      for(let i=0;i<9;i++) {
+        const x=(i-4)*.462, m=i%2?cream:green;
+        board(canopy,x,0,0,.468,.10,1.33,m,.035);
+        board(canopy,x,-.096,.645,.466,.24,.082,m,.11);
+      }
+      rod(shop,V(-2.12,4.65,-.24),V(2.12,4.65,-.24),.045,brass);
+
+      // Shop sign painted directly onto the fascia.
+      function sign(p,x,y,z,w,h,title,back,letters) {
+        board(p,x,y,z,w,h,.10,walnut,.08);
+        const tex=texture(1024,192,(c,W,H)=>{
+          c.fillStyle=back; c.fillRect(0,0,W,H);
+          c.strokeStyle=letters; c.lineWidth=2;
+          c.strokeRect(13,12,W-26,H-24);
+          c.fillStyle=letters; c.textBaseline="middle"; c.textAlign="center";
+          c.font="600 105px 'Songti SC','Noto Serif CJK SC',serif";
+          c.fillText(title,W/2,H*.52,W*.84);
+        });
+        const o=mesh(p,new T.PlaneGeometry(w-.055,h-.045),
+          new T.MeshStandardMaterial({map:tex,roughness:.73}),x,y,z+.057);
+        o.castShadow=false;
+      }
+      sign(shop,0,2.51,1.48,1.74,.27,"榉 木 玩 具 坊","#42695e","#ffedc9");
+
+      // Left staircase climbs toward the rear landing.
+      const stairs=group(toy,-4.15,0,0);
+      const nSteps=9;
+      for(let i=0;i<nSteps;i++) {
+        const z=1.49-i*.31;
+        const top=base+(upper-base)*(i+1)/nSteps;
+        board(stairs,0,top-.078,z,.85,.156,.39,pine,.045);
+        if(i%4===0) {
+          board(stairs,-.37,(top+.58+base)/2,z,.09,top+.58-base,.10,green);
+        }
+      }
+      for(const x of [-.31,.31]) {
+        rod(stairs,V(x,base,1.65),V(x,upper-.12,-1.09),.072,walnut);
+      }
+      rod(stairs,V(-.37,1.56,1.49),V(-.37,upper+.58,-.99),.055,oak);
+      board(stairs,.36,upper-.07,-1.03,.62,.14,.55,maple);
+
+      // Lower carving bench, workpiece, saw teeth and curled shavings.
+      const carve=group(shop,-.27,.96,.28);
+      function bench(p,w,d,height) {
+        for(const x of [-1,1]) for(const z of [-1,1]) {
+          board(p,x*(w/2-.14),height/2-.04,z*(d/2-.11),
+            .16,height-.05,.16,walnut);
+        }
+        board(p,0,height-.085,0,w,.17,d,pine,.065);
+        board(p,0,height-.22,-d*.32,w-.15,.17,.12,oak);
+      }
+      bench(carve,2.54,1.02,.69);
+      contact(carve,0,.694,.05,1.65,.58);
+      const block=turned(carve,-.24,.89,.08,[
+        [0,-.58],[.19,-.58],[.22,-.49],[.16,-.24],[.145,.13],
+        [.19,.41],[.22,.51],[.19,.58],[0,.58]
+      ],oak);
+      block.rotation.z=Math.PI*.5;
+      const saw=group(carve,.12,.99,.09);
+      saw.rotation.z=-.19;
+      const blade=new T.Shape();
+      blade.moveTo(-.54,.08); blade.lineTo(.36,.15);
+      blade.lineTo(.38,-.02);
+      for(let i=0;i<16;i++) {
+        blade.lineTo(.35-i*.055,-.10);
+        blade.lineTo(.325-i*.055,-.052);
+      }
+      blade.closePath();
+      mesh(saw,extrude(blade,.036,.004),steel);
+      board(saw,.51,.065,0,.39,.20,.12,red,.07);
+      oval(saw,.43,.06,.068,.029,.029,.011,brass);
+      for(let i=0;i<8;i++) {
+        const x=random()*1.95-.95, z=.27+random()*.18;
+        const g=group(carve,x,.72,z);
+        g.rotation.y=random()*TAU;
+        tube(g,[[0,0,0],[.06,.015,.015],[.10,.06,.026],
+          [.075,.091,.018],[.05,.068,.008]],.013,maple);
+      }
+      board(shop,.11,1.96,-1.13,2.65,.085,.36,oak);
+      for(let i=0;i<4;i++) {
+        turned(shop,-.90+i*.47,2.145,-1.11,[
+          [0,0],[.13,0],[.14,.04],[.12,.22],[.076,.24],[.076,.29],[0,.29]
+        ],[maple,red,cream,green][i]);
+      }
+
+      // The short rear gallery reaches the raised performance deck.
+      const bridge=group(toy,.87,0,-1.08);
+      for(let i=0;i<6;i++) {
+        const top=upper+(i+1)*.165;
+        board(bridge,-.54+i*.212,top-.075,0,.25,.15,.74,maple,.03);
+      }
+      for(const z of [-.3,.30]) {
+        rod(bridge,V(-.66,upper-.18,z),V(.61,3.52,z),.07,walnut);
+      }
+      rod(bridge,V(-.57,upper+.43,-.33),V(.52,3.99,-.33),.043,green);
+      for(let i=0;i<3;i++) {
+        const x=-.57+i*.545, y=upper+i*.42;
+        board(bridge,x,y+.23,-.33,.068,.55,.07,green);
+      }
+
+      const stage=group(toy,3.06,0,0);
+      const stageTop=3.66, shaftY=2.80, shaftZ=.56;
+      const rabbitX=[-.85,.83], eccentric=.185, camRadius=.39;
+      const deckDepth=2.98;
+      // Shape coordinates map to world X and -Z after rotating onto the stage.
+      const cutDeck=roundedShape(3.99,deckDepth,.15);
+      rabbitX.forEach(x=>{
+        const hole=new T.Path();
+        hole.absarc(x,-shaftZ,.102,0,TAU,true);
+        cutDeck.holes.push(hole);
+      });
+      const stageBoard=mesh(stage,extrude(cutDeck,.15,.012),pine,0,stageTop-.087,0);
+      stageBoard.rotation.x=-Math.PI/2;
+      for(const x of [-1.84,1.84]) {
+        for(const z of [-1.32,1.32]) {
+          board(stage,x,(stageTop+base)/2,z,.215,stageTop-base,.215,green);
+          board(stage,x,.89,z,.34,.22,.34,walnut);
+          board(stage,x,3.46,z,.34,.22,.34,oak);
+        }
+        board(stage,x,1.25,0,.17,.20,2.7,oak);
+      }
+      board(stage,0,1.24,-1.32,3.77,.19,.18,oak);
+      board(stage,0,1.24,1.32,3.77,.19,.18,oak);
+      for(const x of [-1.60,1.60]) {
+        rod(stage,V(x,1.29,-1.32),V(-x,3.46,-1.32),.075,walnut);
+      }
+      // Painted scenic flat with a scalloped hill line and little stars.
+      const backdropTex=texture(768,384,(c,w,h)=>{
+        const wash=c.createLinearGradient(0,0,0,h);
+        wash.addColorStop(0,"#719c96"); wash.addColorStop(1,"#c1d7b5");
+        c.fillStyle=wash; c.fillRect(0,0,w,h);
+        c.fillStyle="#f3deb0";
+        c.beginPath(); c.arc(w*.69,h*.33,43,0,TAU); c.fill();
+        for(let i=0;i<30;i++) {
+          const x=random()*w,y=random()*h*.7,r=1+random()*3;
+          c.beginPath(); c.moveTo(x,y-r); c.lineTo(x+r*.55,y);
+          c.lineTo(x,y+r); c.lineTo(x-r*.55,y); c.closePath(); c.fill();
+        }
+        for(let j=0;j<3;j++) {
+          c.fillStyle=["#99b6a0","#83a58c","#6d927e"][j];
+          c.beginPath(); c.moveTo(0,h);
+          for(let x=0;x<=w;x+=4) {
+            c.lineTo(x,h*(.6+j*.14)+Math.sin(x*.014+j*2)*23);
+          }
+          c.lineTo(w,h); c.fill();
+        }
+      });
+      board(stage,0,4.44,-1.31,3.88,1.65,.16,darkGreen,.14);
+      mesh(stage,new T.PlaneGeometry(3.65,1.45),
+        new T.MeshStandardMaterial({map:backdropTex,roughness:.88}),0,4.44,-1.223);
+      for(const x of [-1.85,1.85]) {
+        board(stage,x,4.47,-1.17,.135,1.74,.17,oak);
+        oval(stage,x,5.38,-1.17,.14,.14,.14,brass);
+      }
+      board(stage,0,5.28,-1.18,3.88,.14,.18,maple);
+      sign(stage,0,5.31,-1.10,1.45,.30,"木 兔 剧 场","#af6054","#fff2ce");
+
+      function mushroomTree(p,x,z,s,capMat) {
+        const tree=group(p,x,stageTop,z);
+        tree.scale.setScalar(s);
+        contact(tree,0,.003,0,.90,.69);
+        tube(tree,[[0,.01,0],[-.05,.28,.015],[-.035,.57,-.02],
+          [.05,.84,0],[.04,1.04,.015]],.12,oak);
+        turned(tree,.04,1.10,.015,[
+          [0,-.12],[.26,-.115],[.46,-.075],[.49,-.025],
+          [.47,.044],[.40,.13],[.29,.22],[.15,.27],[0,.29]
+        ],capMat);
+        for(let i=0;i<5;i++) {
+          const a=i*TAU/5+.24;
+          oval(tree,.04+Math.cos(a)*.28,1.176,
+            .015+Math.sin(a)*.28,.072,.036,.066,cream);
+        }
+      }
+      mushroomTree(stage,-1.45,-.53,1.18,red);
+      mushroomTree(stage,1.48,-.63,.93,red);
+      mushroomTree(stage,1.21,-.77,.55,rose);
+
+      // Front scenery conceals the puppet feet at the bottom of the stroke.
+      board(stage,0,stageTop+.09,1.23,3.86,.24,.13,green,.085);
+      for(let i=0;i<14;i++) {
+        const x=-1.77+i*.272;
+        const leaf=oval(stage,x,stageTop+.20,1.21,.18,
+          .17+.12*(.5+.5*Math.cos(i*1.7)),.071,i%3?sage:green);
+        leaf.rotation.z=Math.sin(i*1.3)*.38;
+      }
+
+      // Bearing blocks are attached to the furniture and frame.
+      const table=group(toy,-.40,upper,.55);
+      // A recessed channel in the front of the upper floor lets the shaft
+      // run just above the deck. The operator sits alongside its left end.
+      board(table,0,.043,0,.64,.086,.58,walnut);
+      function bearing(p,x,y,z,footY) {
+        board(p,x,(footY+y)/2,z,.20,y-footY,.31,oak,.035);
+        const collar=ring(p,x,y,z,.104,.036,brass);
+        collar.rotation.y=Math.PI/2;
+      }
+      bearing(toy,-.31,shaftY,shaftZ,upper+.07);
+      for(const lx of [-1.58,1.58]) {
+        board(stage,lx,2.20,0,.17,.16,2.71,walnut);
+        bearing(stage,lx,shaftY,shaftZ,2.27);
+      }
+      const shaft=group(toy,0,shaftY,shaftZ);
+      rod(shaft,V(-.80,0,0),V(4.91,0,0),.063,brass);
+      const crankRadius=.235;
+      rod(shaft,V(-.80,0,0),V(-.80,crankRadius,0),.055,red);
+      oval(shaft,-.80,0,0,.072,.088,.088,red);
+      rod(shaft,V(-1.10,crankRadius,0),V(-.80,crankRadius,0),.039,brass);
+      oval(shaft,-1.032,crankRadius,0,.12,.060,.060,walnut);
+
+      function puppet(p,x,index) {
+        const moving=group(p,x,0,shaftZ);
+        // Origin is the lower face of the flat follower shoe.
+        board(moving,0,.040,0,.23,.080,.55,brass,.032);
+        rod(moving,V(0,.076,0),V(0,.85,0),.052,steel);
+        const doll=group(moving,0,.79,0);
+        const fur=index?maple:pine;
+        oval(doll,0,.18,0,.242,.29,.205,fur);
+        oval(doll,0,.43,.026,.265,.236,.221,fur);
+        for(const side of [-1,1]) {
+          const ear=group(doll,side*.117,.59,0);
+          ear.rotation.z=-side*(index?.18:.11);
+          oval(ear,0,.16,0,.076,.196,.073,fur);
+          oval(ear,0,.18,.056,.034,.135,.023,rose);
+          oval(doll,side*.099,.464,.223,.023,.030,.015,ink);
+          oval(doll,side*.148,.406,.207,.047,.022,.014,rose);
+          oval(doll,side*.133,.014,.085,.109,.066,.124,fur);
+        }
+        oval(doll,0,.411,.249,.031,.022,.018,walnut);
+        oval(doll,0,.251,.135,.165,.057,.103,index?green:red);
+        oval(doll,.207,.115,-.107,.100,.105,.104,cream);
+        return moving;
+      }
+      const followers=rabbitX.map((x,i)=>{
+        const offset=i?-eccentric:eccentric;
+        const wx=stage.position.x+x;
+        // Each disk is rigidly keyed to the shaft with its own offset.
+        rod(shaft,V(wx-.095,offset,0),V(wx+.095,offset,0),camRadius,i?green:red);
+        const lip=ring(shaft,wx+.098,offset,0,camRadius-.039,.017,brass);
+        lip.rotation.y=Math.PI/2;
+        oval(shaft,wx+.111,0,0,.034,.089,.089,brass);
+        for(let j=0;j<3;j++) {
+          const a=j*TAU/3;
+          oval(shaft,wx+.103,offset+.23*Math.cos(a),.23*Math.sin(a),
+            .017,.035,.035,maple);
+        }
+        const guide=ring(stage,x,stageTop+.009,shaftZ,.094,.021,brass);
+        guide.rotation.x=Math.PI/2;
+        return puppet(stage,x,i);
+      });
+
+      // Cat at the assembly bench. The paw target uses the crank's world
+      // coordinates, independently of the body's breathing deformation.
+      const cat=group(toy,-1.57,upper,.39);
+      const breath=group(cat);
+      contact(cat,0,.006,0,1.38,1.04);
+      oval(breath,0,.47,0,.535,.536,.431,catFur);
+      oval(breath,0,.402,.257,.408,.361,.208,green);
+      board(breath,.014,.38,.445,.225,.154,.035,darkGreen,.036);
+      const pencil=board(breath,.058,.486,.455,.030,.142,.027,oak,.008);
+      pencil.rotation.z=-.19;
+      for(const side of [-1,1]) {
+        oval(breath,side*.292,.095,.18,.207,.11,.19,catFur);
+      }
+      const head=group(breath,0,.98,.02);
+      head.rotation.z=-.055;
+      oval(head,0,0,0,.53,.426,.427,catFur);
+      function catEar(x,lean) {
+        const s=new T.Shape();
+        s.moveTo(-.161,-.13);
+        s.quadraticCurveTo(-.15,.015,-.058,.201);
+        s.quadraticCurveTo(-.022,.271,.040,.207);
+        s.quadraticCurveTo(.14,.075,.168,-.12);
+        s.quadraticCurveTo(.025,-.157,-.161,-.13);
+        const ear=group(head,x,.335,-.043);
+        ear.rotation.z=lean;
+        mesh(ear,extrude(s,.105,.031),catFur);
+        const inner=mesh(ear,extrude(s,.014,.009),rose,0,.008,.081);
+        inner.scale.set(.56,.63,1);
+      }
+      catEar(-.32,.20); catEar(.32,-.20);
+      for(const side of [-1,1]) {
+        oval(head,side*.115,-.085,.363,.154,.108,.073,cream);
+        tube(head,[[side*.115,.065,.402],[side*.164,.083,.406],
+          [side*.21,.077,.393],[side*.245,.048,.373]],.017,ink);
+        oval(head,side*.309,-.064,.323,.076,.040,.025,rose);
+        for(let j=0;j<2;j++) {
+          tube(head,[[side*.32,-.058-j*.055,.344],
+            [side*.42,-.043-j*.061,.34],[side*.55,-.014-j*.073,.30]],.009,walnut);
+        }
+      }
+      oval(head,0,-.023,.438,.062,.040,.032,walnut);
+      for(let j=-1;j<=1;j++) {
+        const stripe=oval(head,j*.106,.265,.308,.027,.067,.019,walnut);
+        stripe.rotation.z=j*.21;
+      }
+      tube(breath,[[-.34,.19,-.11],[-.59,.17,-.14],[-.68,.32,-.19],
+        [-.64,.48,-.22],[-.54,.50,-.19]],.091,catFur);
+      oval(breath,-.394,.46,.275,.156,.201,.139,catFur);
+      const arm=oval(toy,0,0,0,.12,.26,.12,catFur);
+      const paw=oval(toy,0,0,0,.119,.108,.103,catFur);
+      const shoulder=V(-1.22,upper+.48,.54);
+      const grip=V(0,0,0), armVector=V(0,0,0), up=V(0,1,0);
+
+      // Upper work surface with assembly tools and spare wheel.
+      const assembly=group(shop,-1.12,upper,-.56);
+      bench(assembly,1.39,.72,.48);
+      const spare=ring(assembly,-.25,.528,.015,.167,.039,brass);
+      spare.rotation.x=-Math.PI/2;
+      rod(assembly,V(.05,.533,.18),V(.37,.533,-.13),.029,steel);
+      oval(assembly,.37,.533,-.13,.071,.046,.083,red);
+      // On the bench beside the operator, a tiny stoppered oil bottle.
+      const glass=new T.MeshPhysicalMaterial({
+        color:"#d4e7ce",roughness:.13,transmission:.84,ior:1.42,thickness:.11
+      });
+      turned(assembly,-.52,.631,-.16,[
+        [0,0],[.082,0],[.088,.04],[.085,.18],[.043,.215],[.043,.28],[0,.28]
+      ],glass);
+      board(assembly,-.52,.795,-.16,.083,.059,.08,walnut,.014);
+
+      // A few fixed pieces of lumber sit beneath the theatre.
+      for(let i=0;i<4;i++) {
+        const plank=board(stage,-.42+i*.09,.83+i*.102,-.70,
+          1.46-i*.11,.105,.33,i%2?pine:oak);
+        plank.rotation.y=.08*i-.12;
+      }
+      const dustCount=36;
+      const dustBase=new Float32Array(dustCount*3);
+      for(let i=0;i<dustCount;i++) {
+        dustBase[3*i]=random()*8.4-4.2;
+        dustBase[3*i+1]=1.05+random()*4.38;
+        dustBase[3*i+2]=random()*2.8-1.25;
+      }
+      const dustGeo=new T.BufferGeometry();
+      const dustPos=new T.BufferAttribute(dustBase.slice(),3);
+      dustGeo.setAttribute("position",dustPos);
+      const dust=new T.Points(dustGeo,new T.PointsMaterial({
+        color:"#ffe6b3",size:.019,transparent:true,opacity:.57,depthWrite:false
+      }));
+      scene.add(dust);
+
+      // Locked focal length and restrained, damped inspection controls.
+      const focus=V(0,2.48,0);
+      const home={yaw:.36,pitch:.29,zoom:1};
+      const desired={...home}, current={...home};
+      const pointers=new Map();
+      let pinch=0, fit=17;
+      function gestureSpan() {
+        const [a,b]=[...pointers.values()];
+        return Math.hypot(a.x-b.x,a.y-b.y);
+      }
+      canvas.addEventListener("pointerdown",e=>{
+        canvas.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        if(pointers.size===2) pinch=gestureSpan();
+      });
+      canvas.addEventListener("pointermove",e=>{
+        const prev=pointers.get(e.pointerId);
+        if(!prev) return;
+        const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
+        prev.x=e.clientX; prev.y=e.clientY;
+        if(pointers.size===2) {
+          const span=gestureSpan();
+          if(span>1 && pinch>1) desired.zoom=clamp(desired.zoom*pinch/span,.78,1.42);
+          pinch=span;
+        } else if(pointers.size===1) {
+          desired.yaw=clamp(desired.yaw-dx*.004,-.22,.82);
+          desired.pitch=clamp(desired.pitch+dy*.003,.14,.57);
+        }
+      });
+      function release(e) { pointers.delete(e.pointerId); }
+      canvas.addEventListener("pointerup",release);
+      canvas.addEventListener("pointercancel",release);
+      canvas.addEventListener("lostpointercapture",release);
+      canvas.addEventListener("wheel",e=>{
+        e.preventDefault();
+        desired.zoom=clamp(desired.zoom*Math.exp(clamp(e.deltaY,-180,180)*.001),
+          .78,1.42);
+      },{passive:false});
+      canvas.addEventListener("dblclick",()=>Object.assign(desired,home));
+      function resize() {
+        const w=canvas.clientWidth,h=canvas.clientHeight;
+        renderer.setSize(w,h,false);
+        camera.aspect=w/h;
+        camera.updateProjectionMatrix();
+        const tan=Math.tan(Math.PI/12);
+        fit=2.4+Math.max(3.47/tan,5.85/(tan*camera.aspect));
+      }
+      addEventListener("resize",resize);
+      resize();
+
+      let previous=0,elapsed=0,angle=.27;
+      function animate(now) {
+        const dt=previous?Math.min(.05,(now-previous)/1000):0;
+        previous=now;
+        elapsed+=dt;
+        angle=(angle+dt*(1.38+.11*Math.sin(2*angle-.4)))%TAU;
+        shaft.rotation.x=angle;
+        // A flat shoe spans the disk's sideways eccentric excursion. Its
+        // underside is tangent at centerY + radius throughout the cycle.
+        followers.forEach((moving,i)=>{
+          moving.position.y=shaftY+camRadius+(i?-1:1)*eccentric*Math.cos(angle);
+        });
+        grip.set(-1.033,shaftY+crankRadius*Math.cos(angle),
+          shaftZ+crankRadius*Math.sin(angle));
+        paw.position.copy(grip);
+        paw.position.y+=.035;
+        armVector.copy(paw.position).sub(shoulder);
+        arm.position.copy(shoulder).lerp(paw.position,.5);
+        arm.scale.y=armVector.length()*.54;
+        arm.quaternion.setFromUnitVectors(up,armVector.normalize());
+        const sy=1+.014*Math.sin(elapsed*2.13);
+        const sx=1/Math.sqrt(sy);
+        breath.scale.set(sx,sy,sx);
+        head.rotation.z=-.052+.020*Math.sin(angle-.57);
+        for(let i=0;i<dustCount;i++) {
+          const j=i*3;
+          dustPos.setXYZ(i,
+            dustBase[j]+.11*Math.sin(elapsed*.32+i),
+            dustBase[j+1]+.082*Math.sin(elapsed*.48+i*.71),
+            dustBase[j+2]+.07*Math.sin(elapsed*.27+i*.4));
+        }
+        dustPos.needsUpdate=true;
+        const damping=1-Math.exp(-4.5*dt);
+        for(const key of ["yaw","pitch","zoom"]) {
+          current[key]+=(desired[key]-current[key])*damping;
+        }
+        const distance=fit*current.zoom;
+        const horizontal=distance*Math.cos(current.pitch);
+        camera.position.set(
+          focus.x+horizontal*Math.sin(current.yaw),
+          focus.y+distance*Math.sin(current.pitch),
+          focus.z+horizontal*Math.cos(current.yaw)
+        );
+        camera.lookAt(focus);
+        renderer.render(scene,camera);
+      }
+      renderer.setAnimationLoop(animate);
+    }
+  </script>
+</body>
+</html>
