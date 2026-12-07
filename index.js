@@ -11,10 +11,13 @@
  * The route serves exactly three extensions below `<package>/scenes`, with no
  * directory traversal, no writes, and no user-supplied path join.
  *
- * The route deliberately carries no cookie fence. Its content is public,
- * read-only artwork vendored into the package, the same class of static asset
- * the Web app itself serves before a session exists; the browser half only
- * embeds it from the same origin.
+ * Every request goes through the composition's `connection` admission first:
+ * `webServer` alone answers whoever reaches the port, while `connection` owns
+ * the Host/Origin fence and the owner's browser cookie. Asking it per request
+ * puts this route at the same trust level as the rest of the Web app — a
+ * cross-site page, or anything without the session cookie, gets the fence's
+ * 401/403 instead of a diorama. The browser half only embeds these pages from
+ * the same origin, so its own requests carry the cookie and pass.
  */
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -115,6 +118,28 @@ function notFound() {
 }
 
 /**
+ * Ask the composition's connection fence about one request.
+ *
+ * The service is optional: a composition without it has no browser surface to
+ * serve, so the route answers and nothing can reach it anyway.
+ *
+ * @param ctx - the plugin context.
+ * @param request - the incoming Fetch request.
+ * @returns 401 or 403 when the request must not be answered, 503 when the fence
+ *   itself failed, otherwise undefined.
+ */
+function rejectionOf(ctx, request) {
+  const connection = ctx.get('connection')
+  if (connection === undefined || typeof connection.requestRejection !== 'function') return undefined
+  try {
+    return connection.requestRejection({ headers: Object.fromEntries(request.headers) })
+  } catch (error) {
+    ctx.logger?.warn?.(`nook: connection admission failed: ${error instanceof Error ? error.message : String(error)}`)
+    return 503
+  }
+}
+
+/**
  * Mount the route.
  * @param ctx - the plugin context.
  * @param rawConfig - the row config from `cordis.patch.yml`.
@@ -124,6 +149,14 @@ export function apply(ctx, rawConfig) {
   const logger = ctx.logger
 
   const respond = async request => {
+    const rejection = rejectionOf(ctx, request)
+    if (rejection !== undefined) {
+      return new Response(rejection === 503 ? 'scene route unavailable' : 'scene route requires the DSH session', {
+        status: rejection,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      })
+    }
+
     const url = new URL(request.url)
     const relativePath = url.pathname.slice(ROUTE_PREFIX.length).replace(/^\/+/u, '')
 

@@ -41,6 +41,10 @@ dsh plugin --profile web add dsh-nook
 
 在界面里做过的选择优先于配置，存在浏览器本地。
 
+## 权限 / Access
+
+场景路由 `/nook-scenes` 和其它 DSH Web 路由同级：每个请求都先交给宿主的 `connection` 做准入校验（Host/Origin 围栏 + 登录 cookie），未登录、跨站或没有会话 cookie 的请求直接拿到 401/403，拿不到任何场景文件。
+
 ## 致谢 / Thanks
 
 - 场景素材全部来自 **[Fable-Kawaii-3D-ThreeJS](https://huggingface.co/datasets/liumindmind/Fable-Kawaii-3D-ThreeJS)**（作者 [liumindmind](https://huggingface.co/liumindmind)，MIT 许可）。谢谢作者把这些安静又可爱的微缩世界开源出来——这个插件做的事情只是把它们放进对话的角落，并努力不打扰人。README 里的示例图也来自该数据集的官方预览图。
